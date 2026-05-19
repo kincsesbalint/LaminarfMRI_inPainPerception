@@ -7,6 +7,7 @@
 
 </div>
 
+Take a look on the [preprint](https://doi.org/10.64898/2026.05.12.724526).
 
 ## Project content 
 
@@ -31,9 +32,9 @@ This repository contains a full processing pipeline for the Layer-fMRI pain proj
 - `statistical_analysis/`: additional statistical notebooks/scripts for extended analyses.
 - `data/`: structured outputs and metadata that support reproducibility and visualization.
 
-## Disclaimer
+## Notes
 
-The code in this repository is not yet organized in its final user-friendly form. However, the full pipeline has been tested for reproducibility multiple times and works reliably. A cleaner and more user-friendly project structure will follow in a future update.
+ The full pipeline has been tested for reproducibility multiple times and works reliably. A cleaner and more user-friendly project structure will follow in a future update.
 
 
 
