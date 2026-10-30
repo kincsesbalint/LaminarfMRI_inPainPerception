@@ -100,6 +100,8 @@ tic
 
         elseif strcmp(aim,'glmestimate')
             [columnwisestat,layerwisestat,columndistribution]=BK_firstlvlanalysis(subid{1},subpath,fspath,T1path,visualizationtype,region,typeofcon,selectedvoxels); %no visualization            
+        elseif strcmp(aim,'glmestimate_nocompcor')
+            [columnwisestat,layerwisestat,columndistribution]=BK_firstlvlanalysis_nocompcor(subid{1},subpath,fspath,T1path,visualizationtype,region,typeofcon,selectedvoxels); %no visualization            
         else
             warning('Nothing was selected!')
         end

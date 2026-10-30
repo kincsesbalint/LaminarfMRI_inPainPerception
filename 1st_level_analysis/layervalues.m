@@ -22,6 +22,10 @@ function [allsubjlayer,allprocsubjid,allsubjcoldistr] = layervalues(region,typeo
 % [pIns_percentsignalchange,procesubjid,columndistr]=layervalues('pIns','maineff+int','visualization','no')
 %   focus on vertices with main effect (conjunction type analysis)
 % [S2_smoothedindiviudalimgs,procesubjid,columndistr]=layervalues('S2','maineff+int','visualization','no','SELECTEDCOLUMNS','smoothed1thr',subjectids,allsubjid)
+%   focus on vertices with main effect (conjunction type analysis) BUT with
+%   NO compcor calculation (had to remove the compcor regressors from the
+%   estimation)- the aim argument need to be set.
+% [S1_nocmpcrlaminarestimation,procesubjid,columndistr]=layervalues('S1','maineff+int','visualization','no','aim','glmestimate_nocompcor')
 % allsubjid={7349, 7356, 7361, 7375,...
 %          7383, 7402, 7403, 7404,...
 %          7405, 7408, 7414, 7415,...
@@ -38,6 +42,11 @@ function [allsubjlayer,allprocsubjid,allsubjcoldistr] = layervalues(region,typeo
 % of the indiviudal funcitonal ROI, and select only the top 200 vertex
 % pairs("columns")
 % sampledROI
+%
+% For saving and quick visualization the following livescripts can be used:
+% C:\Users\lenov\Documents\GitHub\LaminarfMRI_inPainPerception\layervalues_saveoutput.mlx
+% C:\Users\lenov\Documents\GitHub\LaminarfMRI_inPainPerception\1st_level_analysis\visualize_differentcolumnarselection.mlx
+% 
 % Balint Kincses
 % balint.kincses@uk-essen.de
 % 2025
@@ -60,10 +69,12 @@ function [allsubjlayer,allprocsubjid,allsubjcoldistr] = layervalues(region,typeo
          7468, 7469, 7482, 7484, 7485};
     defpathtosubjdata='C:\Users\lenov\Documents\layerfMRI_DATA\groupavg_correctBET\';
     selectedcolumnvalue='200';
+    aims='glmestimate';
     addOptional(p, 'subjectids', allsubjid, @iscell);
     addOptional(p, 'visualization', 'no', @ischar);
     addOptional(p, 'pathtosubjdata', defpathtosubjdata, @ischar);
     addOptional(p, 'SELECTEDCOLUMNS', selectedcolumnvalue, @ischar);
+    addOptional(p, 'aim', aims, @ischar);
     
 
     % Parse inputs
@@ -74,6 +85,7 @@ function [allsubjlayer,allprocsubjid,allsubjcoldistr] = layervalues(region,typeo
     visualize = p.Results.visualization;
     pathtosubj = p.Results.pathtosubjdata;
     selectedcolumns = p.Results.SELECTEDCOLUMNS;
+    aim = p.Results.aim;
 
     % Display values
     fprintf('We process in region: %s, number of subjects: %d \n', region,length(subjid));
@@ -94,7 +106,7 @@ function [allsubjlayer,allprocsubjid,allsubjcoldistr] = layervalues(region,typeo
 
             disp([num2str(subj{:}) ' subject columnar info r'])
             plotidx=plotidx+1;
-            [stat,layerwisestat,columndistribution]=BK_layer_sampling_pain_study_pipeline(subj,'glmestimate',region,'raw',visualize,typeofcon,selectedcolumns);
+            [stat,layerwisestat,columndistribution]=BK_layer_sampling_pain_study_pipeline(subj,aim,region,'raw',visualize,typeofcon,selectedcolumns);
             
             allsubjlayer{plotidx}=layerwisestat;
             allsubjcoldistr{plotidx}=columndistribution;
