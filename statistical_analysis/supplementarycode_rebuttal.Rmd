@@ -1,0 +1,3244 @@
+---
+title: "Laminar fMRI reveals layer‑specific dissociation of sensory and cognitive influences on pain processing"
+subtitle: "Supplementary code - plotting + statistical analysis of behavior and imaging data"
+author: "Balint Kincses"
+date: "2026-04-25"
+output:
+  bookdown::html_document2: 
+    toc: true # table of content true
+    toc_depth: 5  # upto five depths of headings (specified by #, ## and ###)
+---
+
+```{r setup, include=FALSE}
+# knitr::opts_chunk$set(echo = TRUE)
+# library(dplyr)
+
+
+knitr::opts_chunk$set(echo = FALSE)
+knitr::opts_chunk$set(fig.cap = TRUE)
+
+library(ggplot2)
+library(gridExtra)
+
+library(lme4)
+library(lmerTest)
+library(ggpubr)
+library(nlme)
+
+library(forcats)
+library(PerformanceAnalytics)
+library(performance)
+library(influence.ME)
+
+library(plyr) 
+library(tidyr)
+
+library(dplyr)
+library(modelbased)
+
+library(reshape2)
+library(emmeans)
+library(afex)
+
+library(effsize)
+library(clubSandwich)
+library(CR2)
+# 
+
+
+```
+
+
+# Summary
+
+This is a document which contains data analysis (including the creation of figures) and statistics for the [Laminar fMRI reveals layer‑specific dissociation of sensory and cognitive influences on pain processing](bioarchivereference) preprint. This document with the code and the corresponding results are provided and uploaded in the projects [github page](https://github.com/kincsesbalint/LaminarfMRI_inPainPerception/tree/main).
+
+The following document contains the code and the repo contains also the used derived data to create the figures. This document with the input data aimed to be standalone.
+
+The following parts are included:
+
+1. The **behavior results** \@ref(behavsumm)
+
+2. The **brain activation results** \@ref(imaging)
+
+
+# Behavior results {#behavsumm}
+
+The experiment conducted in three separate days. In total n=89 participants were invited for the psychopysics session, n=34 were re-invited to the MRI session and n=30 subjects' MRI data were analyzed based on our [preregistered](https://osf.io/68je5) criteria of behavioral analgesia. Briefly, participants were invited into the MRI session when there was a substantial behavior analgesia (VAS~LowCognLoad~ - VAS~HighCognLoad~ > 5 VAS) and behavior analgesia must be present for each subject in the scanner (VAS~LowCognLoad~ - VAS~HighCognLoad~ > 0 VAS).
+
+On a group level, we observed a significant main effect of temperature and cognitive load. Additionally, a significant interaction effect indicated a higher cognitive effect with higher temperature.
+
+See the [manuscript](bioarchivereference) and the its corresponding supplementary for more detail.
+
+```{r function-forbehav, echo=FALSE}
+#load behavioral ratings
+loadratings <- function(pathtodata,trialtyporder=c("hclp","lclp","hchp","lchp")) {
+  
+  mydat.behav<-read.csv(pathtodata,
+                        sep = ",")
+  # One subject data is not complete. The datamatrix includes those 3 trials as trialtyp==0. We get rid off that to easily automatize things.
+  mydat.behav<-mydat.behav[mydat.behav$trialtyp!="0",]
+  mydat.behav[,c(1:3,5,7,9,12,13)]<-lapply(mydat.behav[,c(1:3,5,7,9,12,13)],as.factor)
+  #the factors here are hardcoded and derives from the output of the task
+  levels(mydat.behav$painlvl)<-c("low","high")
+  levels(mydat.behav$cogn_load)<-c("low","high")
+  
+  levels(mydat.behav$trialtyp)<-c("lclp","hclp","lchp","hchp") #c("LoCo_LoPa","HiCo_LoPa", "LoCo_HiPa", "HiCo_HiPa")
+  #order for nice visualization
+  mydat.behav$trialtyp <- ordered(mydat.behav$trialtyp, levels =trialtyporder )
+  
+  levels(mydat.behav$painrating_validity)<-c("invalid","valid")
+  levels(mydat.behav$nbackresponse_validyity)<-c("invalid","valid")
+  levels(mydat.behav$correctans)<-c("incorrect","correct")
+  
+  return(mydat.behav)
+}
+#add the elhid (human readable ID) to the dataset
+addelhidtoratings <-function(mydat.behav,
+                             inscanner=TRUE,
+                             idpseudoidmappingpath="/Users/bala/Documents/layerfMRI/D_data/pseudoid_elhid_mapping.txt"){
+  if (inscanner){
+
+    idpseudoidmapping<-read.csv2(idpseudoidmappingpath,sep = ",",header = FALSE)
+    idpseudoidmapping$V2<-tolower(idpseudoidmapping$V2)
+    
+    
+    for (subjelhid in idpseudoidmapping$V1) {
+      subjpseudoid<-idpseudoidmapping[idpseudoidmapping$V1==subjelhid,"V2"]
+       if (subjpseudoid!='nk6pe5h9j') {
+      # print(subjelhid)
+      #correct for typos in the IDs
+        if (subjpseudoid=='nvgt1vtum') {
+          subjpseudoid<-c('nvgt1vtvm') 
+        } else if (subjpseudoid=='nfcfcgq9f') {
+          subjpseudoid<-c('nfcfcyq9f') 
+        } else if (subjpseudoid=='n9vdwjm5g') {
+          subjpseudoid<-c('n9udwjm5g') 
+        }
+      mydat.behav[mydat.behav$subjID==subjpseudoid,"elhid"]<-subjelhid
+      }
+    }
+    mydat.behav$elhid<-as.factor(mydat.behav$elhid)
+  } else {
+    #simple create a dummy elhid for that case when participants were not invited to the scanner
+      mydat.behav$elhid<-as.factor(mydat.behav$subjID)
+    }
+  return(mydat.behav)
+}
+#calculate behavioral effect of sensory and cogntive effects
+behavioreffects <- function(pathtodata_behav="/users/bala/Documents/layerfMRI/C_paradigm/tasklayerfmri/inscanner_behav.csv",
+                            inscanner=TRUE){
+
+  mydat.behav<-loadratings(pathtodata_behav)
+  if (inscanner){
+#add elhid to the behavior if it is inscanner_behav
+    mydat.behav<-addelhidtoratings(mydat.behav)
+  }
+  else {
+    mydat.behav$elhid<-mydat.behav$subjID
+  }
+  
+  trialtyp_individrating_long <- mydat.behav %>%
+                                group_by(elhid, trialtyp) %>%
+                                summarise(
+                                  meanpainrating = mean(painrating, na.rm = TRUE),
+                                  .groups = "drop"  # Optional: This removes the grouping structure after summarising
+                                )
+  
+  hami <- trialtyp_individrating_long %>%
+                  pivot_wider(
+                    names_from = trialtyp,      # This specifies that the new column names come from the 'trialtyp' variable
+                    values_from = meanpainrating # This determines that the values in those new columns come from 'meanpainrating'
+                  )
+  #calculate average effect of cognitive demand across temperature levels
+  hami$effofcogntask<-((hami$lclp+hami$lchp)-(hami$hclp+hami$hchp))/2
+  #calculate average effect of temperature across cognitive levels
+  hami$effoftemperature<-((hami$hchp+hami$lchp)-(hami$hclp+hami$lclp))/2
+  
+
+  hami$elhid<-as.factor(hami$elhid)
+
+      
+  return(hami)
+}
+#visualize the per condition rating average with within subject SEM
+visualizegroupeffect <-function(mydat,
+                                includedsubj,
+                                imgoutputpath=""
+                                ){
+  mydat<-subset(mydat, elhid %in% includedsubj$elhid)
+  mydat$painlvl <- factor(mydat$painlvl,
+                              levels = c("high","low"))
+  mydat$cogn_load <- factor(mydat$cogn_load,
+                              levels = c("low","high"))
+     
+  
+  individdatapoints <- mydat %>%
+    group_by(elhid,trialtyp,painlvl,cogn_load) %>%
+    summarise(
+      N = n(),
+      avgrating = mean(painrating, na.rm = TRUE),  # Compute mean of adjusted values
+      # sd_adj = sd(adjusted_rating, na.rm = TRUE),  # Compute SD of adjusted values
+      # M = n_distinct(elhid),  # Count number of unique participants (M)
+      # sem_within = (sd_adj / sqrt(N)) * (M / (M - 1)),  # Apply Morey's correction
+      # sd_within = (sd_adj) * (M / (M - 1)),  # Apply Morey's correction
+      .groups = "drop"
+    )
+  
+  individdatapoints$trialtyp <- factor(individdatapoints$trialtyp, levels = c("lchp","hchp","lclp", "hclp")) 
+  individdatapoints <- mutate(individdatapoints,trialtyp = fct_recode(trialtyp,
+                                                                      "LD/HT" = "lchp",
+                                                                      "HD/HT"="hchp",
+                                                                      "LD/LT"="lclp",
+                                                                      "HD/LT"="hclp"))
+  # individdatapoints <- individdatapoints %>%
+  #     mutate(
+  #       x_link = as.numeric(painlvl) +
+  #         unname(c(
+  #           "LD/HT" = -0.3375,
+  #           "HD/HT" = -0.1125,
+  #           "LD/LT" =  0.1125,
+  #           "HD/LT" =  0.3375
+  #         )[as.character(trialtyp)])
+  #     )
+#this was tried out but seems to give more confusion, therefore we change to distraction
+                                                                      # "HA/HT" = "lchp",
+                                                                      # "LA/HT"="hchp",
+                                                                      # "HA/LT"="lclp",
+                                                                      # "LA/LT"="hclp"))
+  
+  within_subject <- mydat %>%
+    group_by(elhid,trialtyp,painlvl,cogn_load) %>%
+    mutate(
+      subj_mean = mean(painrating, na.rm = TRUE)  # Compute participant's mean across conditions
+    ) %>%
+    ungroup() %>%
+    group_by(trialtyp,painlvl,cogn_load) %>%
+    summarise(
+      N = n(),
+      avgrating_subj = mean(subj_mean, na.rm = TRUE),
+      # avgrating = mean(painrating, na.rm = TRUE),  # Compute mean of adjusted values
+      sd_adj = sd(subj_mean, na.rm = TRUE),  # Compute SD of adjusted values
+      M = n_distinct(elhid),  # Count number of unique participants (M)
+      sem_within = (sd_adj / sqrt(N)) * (M / (M - 1)),  # Apply Morey's correction
+      sd_within = (sd_adj) * (M / (M - 1)),  # Apply Morey's correction
+      .groups = "drop"
+    )
+
+  
+  within_subject_SEM <- mydat %>%
+    group_by(elhid) %>%
+    mutate(
+      subj_mean = mean(painrating, na.rm = TRUE)  # Compute participant's mean across conditions
+    ) %>%
+    ungroup() %>%
+    mutate(
+      grand_mean = mean(painrating, na.rm = TRUE),  # Compute overall group mean
+      subject_effect = subj_mean - grand_mean,  # Compute subject effect
+      adjusted_rating = painrating - subject_effect  # Remove subject effect from observations
+    ) %>%
+    group_by(trialtyp,painlvl,cogn_load) %>%
+    summarise(
+      N = n(),
+      # avgrating_subj = mean(subj_mean, na.rm = TRUE),
+      avgrating = mean(adjusted_rating, na.rm = TRUE),  # Compute mean of adjusted values
+      # avgrating = mean(painrating, na.rm = TRUE),  # Compute mean of adjusted values
+      sd_adj = sd(adjusted_rating, na.rm = TRUE),  # Compute SD of adjusted values
+      M = n_distinct(elhid),  # Count number of unique participants (M)
+      sem_within = (sd_adj / sqrt(N)) * (M / (M - 1)),  # Apply Morey's correction
+      sd_within = (sd_adj) * (M / (M - 1)),  # Apply Morey's correction
+      .groups = "drop"
+    )
+
+  # Print result
+  print(within_subject_SEM)
+  print(within_subject)
+  # print(grouplvl_behavdata)
+  #relevel so it gives a nice figure:
+  within_subject_SEM$trialtyp <- factor(within_subject_SEM$trialtyp, levels = c("lchp","hchp","lclp", "hclp"))
+  within_subject_SEM <- mutate(within_subject_SEM,trialtyp = fct_recode(trialtyp,
+                                                                      "LD/HT" = "lchp",
+                                                                      "HD/HT"="hchp",
+                                                                      "LD/LT"="lclp",
+                                                                      "HD/LT"="hclp"))
+
+  p<-ggplot(within_subject_SEM, aes(x=painlvl, y=avgrating, fill=trialtyp,group=trialtyp)) +
+    # geom_text(aes(x=painlvl,label = round(painrating,2)),nudge_y = 10)+
+
+    geom_bar(stat="identity",
+             position=position_dodge()) + #
+    geom_errorbar(aes(ymin=avgrating-sem_within, ymax=avgrating+sem_within),linewidth = 1.2, width=.1,
+                   position=position_dodge(.9))+
+    scale_fill_manual(values=c('orangered4',
+                               'orangered1',
+                               'royalblue4',
+                               'skyblue1'),name="Conditions")+
+    geom_point(data =individdatapoints, aes(x=painlvl,y=avgrating,group=trialtyp),position = position_jitterdodge(),alpha = 0.3,show.legend = FALSE) +
+    
+
+    # scale_fill_brewer(palette="blue",name="Conditions") +
+    # scale_colour_discrete(name="Cognitive load", labels=c("low","high"),type=c('red','green'))+
+    geom_text(aes(label=round(avgrating,2)), vjust=-2, color="black",
+    position = position_dodge(0.9), size=3.5)+
+    annotate("text", x = 1, y = 75, label = "*", size = 22) + # Between 1st and 2nd bars
+    annotate("text", x = 2, y = 60, label = "*", size = 22) + # Between 3rd and 4th bars
+    annotate("text", x = 1.5, y = 80, label = "*", size = 22) + # Between
+    labs(x="Temperature level",y="Pain rating")+
+    ylim(0,90)+
+    theme_classic()+
+    theme(axis.text = element_text(size=22),
+          axis.title = element_text(size = 16),
+
+          legend.text = element_text(size = 22),     # Legend labels
+          legend.title = element_text(size = 16),
+          legend.position = "bottom")
+
+    if (imgoutputpath != "") {  # Check if the argument is NOT empty
+      outputflnm=file.path(imgoutputpath)
+      print(outputflnm)
+      ggsave(outputflnm,p, width = 8, height = 6, dpi = 300)
+    } else {
+      message("Image not saved!")  # Default behavior
+    }
+
+  
+    print(p)
+    return(list(pic = p, picdat = individdatapoints,withinsubj_SEMdata=within_subject_SEM,withinsubj=within_subject))
+}
+
+visualizegroupeffect_firstavgacrsubj <-function(mydat,
+                                includedsubj,
+                                imgoutputpath=""
+                                ){
+  mydat<-subset(mydat, elhid %in% includedsubj$elhid)
+  mydat$painlvl <- factor(mydat$painlvl,
+                              levels = c("high","low"))
+  mydat$cogn_load <- factor(mydat$cogn_load,
+                              levels = c("low","high"))
+     
+  
+  individdatapoints <- mydat %>%
+    group_by(elhid,trialtyp,painlvl,cogn_load) %>%
+    summarise(
+      N = n(),
+      avgrating = mean(painrating, na.rm = TRUE),  # Compute mean of adjusted values
+      # sd_adj = sd(adjusted_rating, na.rm = TRUE),  # Compute SD of adjusted values
+      # M = n_distinct(elhid),  # Count number of unique participants (M)
+      # sem_within = (sd_adj / sqrt(N)) * (M / (M - 1)),  # Apply Morey's correction
+      # sd_within = (sd_adj) * (M / (M - 1)),  # Apply Morey's correction
+      .groups = "drop"
+    )
+  
+  individdatapoints$trialtyp <- factor(individdatapoints$trialtyp, levels = c("lchp","hchp","lclp", "hclp")) 
+  individdatapoints <- mutate(individdatapoints,trialtyp = fct_recode(trialtyp,
+                                                                      "LD/HT" = "lchp",
+                                                                      "HD/HT"="hchp",
+                                                                      "LD/LT"="lclp",
+                                                                      "HD/LT"="hclp"))
+
+#this was tried out but seems to give more confusion, therefore we change to distraction
+                                                                      # "HA/HT" = "lchp",
+                                                                      # "LA/HT"="hchp",
+                                                                      # "HA/LT"="lclp",
+                                                                      # "LA/LT"="hclp"))
+  
+  within_subject <- mydat %>%
+    group_by(elhid,trialtyp,painlvl,cogn_load) %>%
+    summarise(
+      subj_mean = mean(painrating, na.rm = TRUE),  # Compute participant's mean across conditions
+      .groups = "drop"
+    ) %>%
+    group_by(trialtyp,painlvl,cogn_load) %>%
+    summarise(
+      N = n(),
+      avgrating_subj = mean(subj_mean, na.rm = TRUE),
+      # avgrating = mean(painrating, na.rm = TRUE),  # Compute mean of adjusted values
+      sd_adj = sd(subj_mean, na.rm = TRUE),  # Compute SD of adjusted values
+      M = n_distinct(elhid),  # Count number of unique participants (M)
+      sem_within = (sd_adj / sqrt(N)) * (M / (M - 1)),  # Apply Morey's correction
+      sd_within = (sd_adj) * (M / (M - 1)),  # Apply Morey's correction
+      .groups = "drop"
+    )
+
+  
+  # within_subject_SEM <- mydat %>%
+  #   group_by(elhid) %>%
+  #   mutate(
+  #     subj_mean = mean(painrating, na.rm = TRUE)  # Compute participant's mean across conditions
+  #   ) %>%
+  #   ungroup() %>%
+  #   mutate(
+  #     grand_mean = mean(painrating, na.rm = TRUE),  # Compute overall group mean
+  #     subject_effect = subj_mean - grand_mean,  # Compute subject effect
+  #     adjusted_rating = painrating - subject_effect  # Remove subject effect from observations
+  #   ) %>%
+  #   group_by(trialtyp,painlvl,cogn_load) %>%
+  #   summarise(
+  #     N = n(),
+  #     # avgrating_subj = mean(subj_mean, na.rm = TRUE),
+  #     avgrating_subj = mean(adjusted_rating, na.rm = TRUE),  # Compute mean of adjusted values
+  #     # avgrating_subj = mean(painrating, na.rm = TRUE),  # Compute mean of adjusted values
+  #     sd_adj = sd(adjusted_rating, na.rm = TRUE),  # Compute SD of adjusted values
+  #     M = n_distinct(elhid),  # Count number of unique participants (M)
+  #     sem_within = (sd_adj / sqrt(N)) * (M / (M - 1)),  # Apply Morey's correction
+  #     sd_within = (sd_adj) * (M / (M - 1)),  # Apply Morey's correction
+  #     .groups = "drop"
+  #   )
+  C <- 4  # number of within-subject conditions (2 x 2 x 2)
+
+  within_subject_SEM <- mydat %>%
+    # 1. one value per subject per condition
+    group_by(elhid, trialtyp, painlvl, cogn_load) %>%
+    summarise(painrating = mean(painrating, na.rm = TRUE), .groups = "drop") %>%
+    # 2. Cousineau normalization
+    group_by(elhid) %>%
+    mutate(subj_mean = mean(painrating)) %>%
+    ungroup() %>%
+    mutate(
+      grand_mean      = mean(painrating),
+      adjusted_rating = painrating - subj_mean + grand_mean
+    ) %>%
+    # 3. summarise per condition + Morey correction
+    group_by(trialtyp, painlvl, cogn_load) %>%
+    summarise(
+      N              = n(),                          # = number of subjects
+      avgrating_subj = mean(painrating),             # = mean of adjusted_rating too
+      sd_within      = sd(adjusted_rating) * sqrt(C / (C - 1)),
+      sem_within     = sd_within / sqrt(N),
+      .groups = "drop"
+    )
+  # Print result
+  print(within_subject_SEM)
+  print(within_subject)
+  # print(grouplvl_behavdata)
+  #relevel so it gives a nice figure:
+  within_subject$trialtyp <- factor(within_subject$trialtyp, levels = c("lchp","hchp","lclp", "hclp"))
+  within_subject <- mutate(within_subject,trialtyp = fct_recode(trialtyp,
+                                                                      "LD/HT" = "lchp",
+                                                                      "HD/HT"="hchp",
+                                                                      "LD/LT"="lclp",
+                                                                      "HD/LT"="hclp"))
+  within_subject_SEM$trialtyp <- factor(within_subject_SEM$trialtyp, levels = c("lchp","hchp","lclp", "hclp"))
+  within_subject_SEM <- mutate(within_subject_SEM,trialtyp = fct_recode(trialtyp,
+                                                                      "LD/HT" = "lchp",
+                                                                      "HD/HT"="hchp",
+                                                                      "LD/LT"="lclp",
+                                                                      "HD/LT"="hclp"))
+
+  p<-ggplot(within_subject, aes(x=painlvl, y=avgrating_subj, fill=trialtyp,group=trialtyp)) +
+    # geom_text(aes(x=painlvl,label = round(painrating,2)),nudge_y = 10)+
+
+    geom_bar(stat="identity",
+             position=position_dodge()) + #
+    geom_errorbar(data = within_subject_SEM,aes(ymin=avgrating_subj-sem_within, ymax=avgrating_subj+sem_within),linewidth = 1.2, width=.1,
+                   position=position_dodge(.9))+
+    scale_fill_manual(values=c('orangered4',
+                               'orangered1',
+                               'royalblue4',
+                               'skyblue1'),name="Conditions")+
+    geom_point(data =individdatapoints, aes(x=painlvl,y=avgrating,group=trialtyp),position = position_jitterdodge(),alpha = 0.3,show.legend = FALSE) +
+
+
+    # scale_fill_brewer(palette="blue",name="Conditions") +
+    # scale_colour_discrete(name="Cognitive load", labels=c("low","high"),type=c('red','green'))+
+    geom_text(aes(label=round(avgrating_subj,2)), vjust=-2, color="black",
+    position = position_dodge(0.9), size=3.5)+
+    annotate("text", x = 1, y = 75, label = "*", size = 22) + # Between 1st and 2nd bars
+    annotate("text", x = 2, y = 60, label = "*", size = 22) + # Between 3rd and 4th bars
+    annotate("text", x = 1.5, y = 80, label = "*", size = 22) + # Between
+    labs(x="Temperature level",y="Pain rating")+
+    ylim(0,90)+
+    theme_classic()+
+    theme(axis.text = element_text(size=22),
+          axis.title = element_text(size = 16),
+
+          legend.text = element_text(size = 22),     # Legend labels
+          legend.title = element_text(size = 16),
+          legend.position = "bottom")
+
+    if (imgoutputpath != "") {  # Check if the argument is NOT empty
+      outputflnm=file.path(imgoutputpath)
+      print(outputflnm)
+      ggsave(outputflnm,p, width = 8, height = 6, dpi = 300)
+    } else {
+      message("Image not saved!")  # Default behavior
+    }
+
+  
+    print(p)
+    return(list(pic = p, picdat = individdatapoints,withinsubj_SEMdata=within_subject_SEM))
+}
+
+visualizegroupeffect_withlines <-function(mydat,
+                                includedsubj,
+                                imgoutputpath=""
+                                ){
+  mydat<-subset(mydat, elhid %in% includedsubj$elhid)
+  mydat$painlvl <- factor(mydat$painlvl,
+                              levels = c("high","low"))
+  mydat$cogn_load <- factor(mydat$cogn_load,
+                              levels = c("low","high"))
+     
+  
+  individdatapoints <- mydat %>%
+    group_by(elhid,trialtyp,painlvl,cogn_load) %>%
+    summarise(
+      N = n(),
+      avgrating = mean(painrating, na.rm = TRUE),  # Compute mean of adjusted values
+      # sd_adj = sd(adjusted_rating, na.rm = TRUE),  # Compute SD of adjusted values
+      # M = n_distinct(elhid),  # Count number of unique participants (M)
+      # sem_within = (sd_adj / sqrt(N)) * (M / (M - 1)),  # Apply Morey's correction
+      # sd_within = (sd_adj) * (M / (M - 1)),  # Apply Morey's correction
+      .groups = "drop"
+    )
+  
+  individdatapoints$trialtyp <- factor(individdatapoints$trialtyp, levels = c("lchp","hchp","lclp", "hclp")) 
+  individdatapoints <- mutate(individdatapoints,trialtyp = fct_recode(trialtyp,
+                                                                      "LD/HT" = "lchp",
+                                                                      "HD/HT"="hchp",
+                                                                      "LD/LT"="lclp",
+                                                                      "HD/LT"="hclp"))
+  # individdatapoints <- individdatapoints %>%
+  #     mutate(
+  #       x_link = as.numeric(painlvl) +
+  #         unname(c(
+  #           "LD/HT" = -0.3375,
+  #           "HD/HT" = -0.1125,
+  #           "LD/LT" =  0.1125,
+  #           "HD/LT" =  0.3375
+  #         )[as.character(trialtyp)])
+  #     )
+#this was tried out but seems to give more confusion, therefore we change to distraction
+                                                                      # "HA/HT" = "lchp",
+                                                                      # "LA/HT"="hchp",
+                                                                      # "HA/LT"="lclp",
+                                                                      # "LA/LT"="hclp"))
+  
+  within_subject <- mydat %>%
+    group_by(elhid,trialtyp,painlvl,cogn_load) %>%
+    mutate(
+      subj_mean = mean(painrating, na.rm = TRUE)  # Compute participant's mean across conditions
+    ) %>%
+    ungroup() %>%
+    group_by(trialtyp,painlvl,cogn_load) %>%
+    summarise(
+      N = n(),
+      avgrating_subj = mean(subj_mean, na.rm = TRUE),
+      # avgrating = mean(painrating, na.rm = TRUE),  # Compute mean of adjusted values
+      sd_adj = sd(subj_mean, na.rm = TRUE),  # Compute SD of adjusted values
+      M = n_distinct(elhid),  # Count number of unique participants (M)
+      sem_within = (sd_adj / sqrt(N)) * (M / (M - 1)),  # Apply Morey's correction
+      sd_within = (sd_adj) * (M / (M - 1)),  # Apply Morey's correction
+      .groups = "drop"
+    )
+
+  
+  within_subject_SEM <- mydat %>%
+    group_by(elhid) %>%
+    mutate(
+      subj_mean = mean(painrating, na.rm = TRUE)  # Compute participant's mean across conditions
+    ) %>%
+    ungroup() %>%
+    mutate(
+      grand_mean = mean(painrating, na.rm = TRUE),  # Compute overall group mean
+      subject_effect = subj_mean - grand_mean,  # Compute subject effect
+      adjusted_rating = painrating - subject_effect  # Remove subject effect from observations
+    ) %>%
+    group_by(trialtyp,painlvl,cogn_load) %>%
+    summarise(
+      N = n(),
+      # avgrating_subj = mean(subj_mean, na.rm = TRUE),
+      avgrating = mean(adjusted_rating, na.rm = TRUE),  # Compute mean of adjusted values
+      sd_adj = sd(adjusted_rating, na.rm = TRUE),  # Compute SD of adjusted values
+      M = n_distinct(elhid),  # Count number of unique participants (M)
+      sem_within = (sd_adj / sqrt(N)) * (M / (M - 1)),  # Apply Morey's correction
+      sd_within = (sd_adj) * (M / (M - 1)),  # Apply Morey's correction
+      .groups = "drop"
+    )
+
+  # Print result
+  print(within_subject_SEM)
+  print(within_subject)
+  # print(grouplvl_behavdata)
+  #relevel so it gives a nice figure:
+  within_subject_SEM$trialtyp <- factor(within_subject_SEM$trialtyp, levels = c("lchp","hchp","lclp", "hclp"))
+  within_subject_SEM <- mutate(within_subject_SEM,trialtyp = fct_recode(trialtyp,
+                                                                      "LD/HT" = "lchp",
+                                                                      "HD/HT"="hchp",
+                                                                      "LD/LT"="lclp",
+                                                                      "HD/LT"="hclp"))
+  
+    
+    set.seed(1)  # so the jitter is the same every time you plot
+    
+    n_tt <- length(unique(within_subject_SEM$trialtyp))
+    
+   
+    set.seed(1)  # keeps the jitter identical between points and lines
+
+    individdatapoints <- individdatapoints %>%
+      mutate(
+        painlvl  = factor(painlvl,  levels = levels(factor(within_subject_SEM$painlvl))),
+        trialtyp = factor(trialtyp, levels = levels(factor(within_subject_SEM$trialtyp)))
+      ) %>%
+      group_by(painlvl) %>%
+      mutate(
+        k     = dense_rank(trialtyp),        # 1 = left bar, 2 = right bar within this level
+        n_k   = n_distinct(trialtyp),        # number of bars at this level (2)
+        x_pos = as.numeric(painlvl) + (k - (n_k + 1) / 2) * 0.9 / n_k
+      ) %>%
+      ungroup() %>%
+      mutate(x_jit = x_pos + runif(n(), -0.05, 0.05))
+    
+    p<-ggplot(within_subject_SEM, aes(x = painlvl, y = avgrating, fill = trialtyp, group = trialtyp)) +
+      geom_bar(stat = "identity", position = position_dodge(0.9)) +
+      geom_errorbar(aes(ymin = avgrating - sem_within, ymax = avgrating + sem_within),
+                    linewidth = 1.2, width = .1, position = position_dodge(0.9)) +
+      scale_fill_manual(values = c('orangered4', 'orangered1', 'royalblue4', 'skyblue1'),
+                        name = "Conditions") +
+      # one line per subject within each temperature level (red pair and blue pair separately)
+      geom_line(data = individdatapoints,
+                aes(x = x_jit, y = avgrating, group = interaction(elhid, painlvl)),
+                inherit.aes = FALSE, alpha = 0.25, show.legend = FALSE) +
+      geom_point(data = individdatapoints,
+                 aes(x = x_jit, y = avgrating),
+                 inherit.aes = FALSE, alpha = 0.3, show.legend = FALSE) +
+      geom_text(aes(label = round(avgrating, 2)), vjust = -2, color = "black",
+                position = position_dodge(0.9), size = 3.5)+
+    geom_text(aes(label=round(avgrating,2)), vjust=-2, color="black",
+    position = position_dodge(0.9), size=3.5)+
+    annotate("text", x = 1, y = 75, label = "*", size = 22) + # Between 1st and 2nd bars
+    annotate("text", x = 2, y = 60, label = "*", size = 22) + # Between 3rd and 4th bars
+    annotate("text", x = 1.5, y = 80, label = "*", size = 22) + # Between
+    labs(x="Temperature level",y="Pain rating")+
+    ylim(0,90)+
+    theme_classic()+
+    theme(axis.text = element_text(size=22),
+          axis.title = element_text(size = 16),
+
+          legend.text = element_text(size = 22),     # Legend labels
+          legend.title = element_text(size = 16),
+          legend.position = "bottom")
+
+    if (imgoutputpath != "") {  # Check if the argument is NOT empty
+      outputflnm=file.path(imgoutputpath)
+      print(outputflnm)
+      ggsave(outputflnm,p, width = 8, height = 6, dpi = 300)
+    } else {
+      message("Image not saved!")  # Default behavior
+    }
+
+  
+    print(p)
+    return(p)
+}
+```
+
+## Included subjects (n=30) in the main analysis  {.tabset}
+
+The result of the total number of participants based on our preregistered selection criteria.
+
+### Plots (n=30)
+
+```{r figure-behav_grpratingn30, fig.cap="The behavior analgesia in each condition (n=30)", fig.width=10,fig.height=11,echo=FALSE}
+
+pathtodata_behav="/Users/bala/Documents/layerfMRI/C_paradigm/tasklayerfmri/inscanner_behav.csv"
+behaveff<-behavioreffects(pathtodata_behav)
+#preregistered criteria of cognitive task which used for visualization and stats below
+includedsubj_n30<-behaveff[behaveff$effofcogntask>0,"elhid"]
+
+mydat.behav<-loadratings(pathtodata_behav)
+
+mydat.behav<-addelhidtoratings(mydat.behav)
+
+
+# behavplotoutputpath<-"/Users/bala/Documents/layerfMRI/E_stats/images/tomanuscipt/firstdrafts/supplementary/behavior/mriparticipants_n30.png"
+behavplotoutputpath<-""
+n30img<-visualizegroupeffect(mydat.behav,includedsubj_n30,behavplotoutputpath) #
+n30img_firstavgacrssubj<-visualizegroupeffect_firstavgacrsubj(mydat.behav,includedsubj_n30,behavplotoutputpath) #
+# behavplotoutputpath<-"/Users/bala/Documents/layerfMRI/E_stats/images/tomanuscipt/firstdrafts/supplementary/behavior/mriparticipants_n30_connectedindividuals.png"
+n30img_connectedsubj<-visualizegroupeffect_withlines(mydat.behav,includedsubj_n30,behavplotoutputpath) #
+
+```
+### Stat(n=30)
+
+```{r stat-behaviorresult_n30}
+mydat.behav_30subj<-subset(mydat.behav, elhid %in% includedsubj_n30$elhid)
+behavmodel_null<-lmer(painrating~cogn_load+painlvl+(1|subjID),data=mydat.behav_30subj)
+behavmodel<-lmer(painrating~cogn_load*painlvl+(1|subjID),data=mydat.behav_30subj)
+anova(behavmodel_null,behavmodel)
+summary(behavmodel)
+print(parameters::model_parameters(behavmodel),show_formula=TRUE)
+
+print(r2(behavmodel))
+
+print(icc(behavmodel))
+```
+
+
+## All subjects participated in the MRI (n=34) {.tabset}
+
+The result of the participants participated in the MRI session.
+
+### Plots(n=34)
+
+```{r figure-behav_grpratingn34, fig.cap="The behavior analgesia in each condition (n=34)", fig.width=10,fig.height=11,echo=FALSE}
+pathtodata_behav="/Users/bala/Documents/layerfMRI/C_paradigm/tasklayerfmri/inscanner_behav.csv"
+behaveff<-behavioreffects(pathtodata_behav)
+#dummy threshold for keeping all subjects
+includedsubj<-behaveff[behaveff$effofcogntask>-99,"elhid"]
+
+mydat.behav<-loadratings(pathtodata_behav)
+
+mydat.behav<-addelhidtoratings(mydat.behav)
+
+behavplotoutputpath<-"/Users/bala/Documents/layerfMRI/E_stats/images/tomanuscipt/firstdrafts/supplementary/behavior/mriparticipants_n34.png"
+n34img<-visualizegroupeffect(mydat.behav,includedsubj,behavplotoutputpath) #
+behavplotoutputpath<-"/Users/bala/Documents/layerfMRI/E_stats/images/tomanuscipt/firstdrafts/supplementary/behavior/mriparticipants_n34_connectedindividuals.png"
+n34img_connectedsubj<-visualizegroupeffect_withlines(mydat.behav,includedsubj,behavplotoutputpath) #
+
+```
+### Stat (n=34)
+```{r stat-behaviorresult_n34}
+mydat.behav_34subj<-subset(mydat.behav, elhid %in% includedsubj$elhid)
+behavmodel<-lmer(painrating~cogn_load*painlvl+(1|subjID),data=mydat.behav_34subj)
+summary(behavmodel)
+parameters::model_parameters(behavmodel)
+
+print(r2(behavmodel))
+
+print(icc(behavmodel))
+```
+
+
+## All subjects (n=89) {.tabset}
+
+The result of all participants in the study (out of scanner/psychophysics session).
+
+### Plots(n=89)
+```{r figure-behav_grpratingn89,fig.cap="The behavior analgesia in each condition (n=89)", fig.width=10,fig.height=11,echo=FALSE}
+pathtodata_behav="/Users/bala/Documents/layerfMRI/C_paradigm/tasklayerfmri/outofscanner_behav.csv"
+behaveff<-behavioreffects(pathtodata_behav,FALSE)
+
+includedsubj<-behaveff[behaveff$effofcogntask>-99,"elhid"]
+
+mydat.behav<-loadratings(pathtodata_behav)
+
+mydat.behav<-addelhidtoratings(mydat.behav,FALSE)
+
+behavplotoutputpath<-"/Users/bala/Documents/layerfMRI/E_stats/images/tomanuscipt/firstdrafts/supplementary/behavior/mriparticipants_n89.png"
+n89img<-visualizegroupeffect(mydat.behav,includedsubj,behavplotoutputpath) #
+behavplotoutputpath<-"/Users/bala/Documents/layerfMRI/E_stats/images/tomanuscipt/firstdrafts/supplementary/behavior/mriparticipants_n89_connectedindividuals.png"
+n89img_connectedsubj<-visualizegroupeffect_withlines(mydat.behav,includedsubj,behavplotoutputpath) #
+
+```
+### Stat (n=89)
+```{r stat-behaviorresult_n89}
+mydat.behav_89subj<-subset(mydat.behav, elhid %in% includedsubj$elhid)
+behavmodel<-lmer(painrating~cogn_load*painlvl+(1|subjID),data=mydat.behav_89subj)
+summary(behavmodel)
+parameters::model_parameters(behavmodel)
+
+print(r2(behavmodel))
+
+print(icc(behavmodel))
+```
+
+## Three set of participants behavior result in one figure
+
+```{r figure-allgrouplvlimgtogether,fig.cap="The three figures above are concatenated",fig.width=13,fig.height=26}
+
+# n30img<-n30img + labs(title = "n=30 subjects (main analysis)")
+# n34img<-n34img + labs(title = "n=34 subjects (in scanner participants)")
+# n89img<-n89img + labs(title = "n=89 subjects (all subjects)")
+# p<-grid.arrange(n30img, n34img,n89img, ncol = 1)
+# p <- grid.arrange(grobs = list(n30img, n34img, n89img), ncol = 1)
+# outputflnm<-""
+# ggsave(outputflnm,p, width = 8, height = 16, dpi = 300)
+
+
+# n30img<-n30img_connectedsubj + labs(title = "n=30 subjects (main analysis)")
+# n34img<-n34img_connectedsubj + labs(title = "n=34 subjects (in scanner participants)")
+# n89img<-n89img_connectedsubj + labs(title = "n=89 subjects (all subjects)")
+# p<-grid.arrange(n30img, n34img,n89img, ncol = 1)
+# p <- grid.arrange(grobs = list(n30img, n34img, n89img), ncol = 1)
+#outputflnm<-"/Users/bala/Documents/layerfMRI/E_stats/images/tomanuscipt/firstdrafts/supplementary/behavior/allfigure_connectedsubjs.png"
+#ggsave(outputflnm,p, width = 8, height = 16, dpi = 300)
+
+```
+
+# Imaging results {#imaging}
+
+
+1. Activation in the functional ROIs irrespective to layers \@ref(nolayerfigures)
+
+2. Activation in the functional ROIs across cortex/laminar depth \@ref(laminardependency)
+
+3. Correlation between behavior analgesia and relative agranular involvement \@ref(correlation)
+
+4. Sensitivity analysis and supplementary analysis \@ref(supplanalys)
+
+
+Within the individual functional ROIs, the cortical depth was sampled from the minimally preprocessed high-resolution fMRI data (registered in individual anatomical space) and 1st level GLM was fitted on the sampled timeseries. It resulted in parameters estimates(ß) for each condition. Contrast estimates of bottom-up (main effect of temperature) and top-down process (main effect of cognitive demand) were derived for each individual in each depth of the cortex.
+
+
+See the [manuscript](bioarchivereference) and the its corresponding supplementary for more detail regarding the analysis pipeline.
+
+
+## Brain activation averaged across of layers {#nolayerfigures .tabset}
+
+```{r functions-forimaging_nolayer, echo=FALSE}
+loaddata<-function(roi,
+                   nlayer=20,
+                   pathtolayerdata='/Users/bala/Data/project-layerpain/groupavg_correctBET/layerdata/percondition/'){
+  
+  layerdatafilepath<-file.path(pathtolayerdata,dir(pathtolayerdata)[grepl(roi,dir(pathtolayerdata))])
+ 
+  print(paste('the file what we work with:',layerdatafilepath))
+  layer_data<-read.csv2(layerdatafilepath,sep = ",",dec = ".",header = TRUE)
+
+
+  layerdata_long <- layer_data %>%
+    pivot_longer(
+      cols = -c(process, side, subjid),
+      names_to = "layer",
+      values_to = "beta"
+    ) %>% mutate(process = recode(process,
+                        HCHP = "HD/HT",
+                        HCLP = "HD/LT",
+                        LCHP = "LD/HT",
+                        LCLP ="LD/LT"))
+                    
+
+  #adding additional layer variable as a continuous variable
+  layerdata_long$layeridx<-as.numeric(substr(layerdata_long$layer,6,7))
+  
+  
+  layerdata_long[,c("process","side","subjid")]<-lapply(layerdata_long[,c("process","side","subjid")],as.factor)
+  
+  layerdata_long[grepl("HD",layerdata_long$process),"cognition"]<-factor("highcognition",levels = c('highcognition','lowcognition'))
+  layerdata_long[grepl("LD",layerdata_long$process),"cognition"]<-factor("lowcognition",levels = c('highcognition','lowcognition'))
+  layerdata_long[grepl("HT",layerdata_long$process),"temp"]<-factor("hightemp",levels = c('hightemp','lowtemp'))
+  layerdata_long[grepl("LT",layerdata_long$process),"temp"]<-factor("lowtemp",levels = c('hightemp','lowtemp'))
+  
+  layerdata_long$roi<-as.factor(roi)
+  
+  if (nlayer==20) {
+    print('we go with the original 20 layers')
+    layerdata_long$layer<-factor(layerdata_long$layer,levels =  paste0("layer", 1:20))
+  } else if (nlayer==3){
+    print('We averaged across theoretical functionally different layers:deep,middle, superficial')
+   
+    layerdata_long[layerdata_long$layeridx %in% c(1:7),'layernm']<-factor('Deep (1-7)',levels = c('Deep (1-7)','Middle (8-13)','Superficial (14-20)'))
+    layerdata_long[layerdata_long$layeridx %in% c(8:13),'layernm']<-factor('Middle (8-13)',levels = c('Deep (1-7)','Middle (8-13)','Superficial (14-20)'))
+    layerdata_long[layerdata_long$layeridx %in% c(14:20),'layernm']<-factor('Superficial (14-20)',levels = c('Deep (1-7)','Middle (8-13)','Superficial (14-20)'))
+    
+    layerdata_long <- layerdata_long %>%
+  group_by(process, layernm,subjid,side) %>%
+  summarise(
+    N = n(),
+    avgbeta = mean(beta, na.rm = TRUE),
+    sd = sd(beta, na.rm = TRUE),
+    se = sd / sqrt(N),
+    .groups = "drop"  # Prevents warnings about grouping
+  )  %>%
+      rename(layeridx = layernm,
+             beta = avgbeta)
+    
+    # layerdata_long <- layerdata_long %>% 
+      
+    
+  }
+  # print(head(layerdata_long)) 
+  return(layerdata_long)
+}
+
+visualize_effectoftemp<-function(mylongdata,myroi,myoutputpath=""){
+  contrasts_df <- mylongdata %>%
+    mutate(process = as.character(process)) %>%
+    group_by(subjid, side) %>%
+    summarise(
+      HighTmp = (mean(beta[process == 'HD/HT'], na.rm = TRUE) + mean(beta[process == 'LD/HT'], na.rm = TRUE)) / 2,
+      LowTmp  = (mean(beta[process == 'HD/LT'], na.rm = TRUE) + mean(beta[process == 'LD/LT'], na.rm = TRUE)) / 2,
+      .groups = "drop")
+    # summarise(
+    #   HighTmp = (beta[process == 'HD/HT'] + beta[process == 'LD/HT'])/2,
+    #   LowTmp = (beta[process == 'HD/LT'] + beta[process == 'LD/LT'])/2,
+    # .groups = "drop")
+
+  derivedstuff <- contrasts_df %>%
+  pivot_longer(
+    cols = -c(subjid, side),
+    names_to = "process",
+    values_to = "beta"
+  )
+  # print(head(derivedstuff))
+  dataforfig<- ddply(derivedstuff, c("process","side"), summarise,
+                   N    = length(beta),
+                   avgbeta = mean(beta,na.rm=T),
+                   sd   = sd(beta,na.rm=T),
+                   se   = sd / sqrt(N)) 
+  p<-ggplot(dataforfig,aes(process,avgbeta,fill=process))+
+    geom_bar(stat="identity",  
+             position=position_dodge()) +
+    geom_errorbar(aes(ymin=avgbeta-se, ymax=avgbeta+se), width=.2,
+                   position=position_dodge(.9))+
+    theme_minimal()+
+    theme(axis.text.x = element_text(size = 18,angle = 30, vjust = 0.5, hjust=1),
+          axis.title.y = element_blank(),
+          axis.title.x = element_blank(),
+          strip.text = element_text(size = 26),
+          legend.text = element_text(size = 22),
+          legend.title = element_text(size = 26),
+          plot.title = element_text(size=26),
+          axis.text.y = element_text(size = 26),
+          legend.position = "bottom",
+          plot.background = element_rect(fill = "white", color = NA),  # Set plot background to white
+          panel.background = element_rect(fill = "white", color = NA))+
+    scale_y_continuous(
+      breaks = c(0,-20)  # Only show the tick at 0 on the y-axis
+    )+
+    scale_fill_manual(values=c('orangered2','skyblue3'),labels = c("HT", "LT"))+
+    facet_wrap(.~side)+
+    ggtitle(paste('The effect of temperature in ',myroi))
+  
+   if (myoutputpath != ""){
+      outputflnm=file.path(myoutputpath,paste0(myroi, "_pain.png"))
+    # print(outputflnm)
+     ggsave(outputflnm,p, width = 8, height = 6, dpi = 300)
+      message("Image saved to: ", outputflnm)
+    } else {
+      # No path specified, return a message
+      message("No save path provided. Image not saved.")
+    }
+  
+  print(p)
+}
+
+visualize_effectofcogn<-function(mylongdata,myroi,myoutputpath=""){
+  contrasts_df <- mylongdata %>%
+    mutate(process = as.character(process)) %>%
+    group_by(subjid, side) %>%
+    summarise(
+      LowDistr  = (mean(beta[process == 'LD/LT'], na.rm = TRUE) + mean(beta[process == 'LD/HT'], na.rm = TRUE)) / 2,
+      HighDistr = (mean(beta[process == 'HD/LT'], na.rm = TRUE) + mean(beta[process == 'HD/HT'], na.rm = TRUE)) / 2,
+      .groups = "drop")
+    # summarise(
+    #   LowDistr = (beta[process == 'LD/LT'] + beta[process == 'LD/HT'])/2,
+    #   HighDistr = (beta[process == 'HD/LT'] + beta[process == 'HD/HT'])/2
+    # ) %>%
+    # ungroup()
+
+  derivedstuff <- contrasts_df %>%
+  pivot_longer(
+    cols = -c(subjid, side),
+    names_to = "process",
+    values_to = "beta"
+  )
+  
+  derivedstuff <- derivedstuff %>%
+    mutate(process = factor(process, levels = c( 'LowDistr','HighDistr'))) 
+  dataforfig<- ddply(derivedstuff, c("process","side"), summarise,
+                   N    = length(beta),
+                   avgbeta = mean(beta,na.rm=T),
+                   sd   = sd(beta,na.rm=T),
+                   se   = sd / sqrt(N)) 
+  p<-ggplot(dataforfig,aes(process,avgbeta,fill=process))+
+    geom_bar(stat="identity",  
+             position=position_dodge()) +
+    geom_errorbar(aes(ymin=avgbeta-se, ymax=avgbeta+se), width=.2,
+                   position=position_dodge(.9))+
+    theme_minimal()+
+    theme(axis.text.x = element_text(size = 18,angle = 30, vjust = 0.5, hjust=1),
+          axis.title.y = element_blank(),
+          axis.title.x = element_blank(),
+          # axis.ticks.x = element_text(size = 18),
+          strip.text = element_text(size = 26),
+          legend.text = element_text(size = 22),
+          legend.title = element_text(size = 26),
+          plot.title = element_text(size=26),
+          legend.position = "bottom",
+          axis.text.y = element_text(size = 26),
+          plot.background = element_rect(fill = "white", color = NA),  # Set plot background to white
+          panel.background = element_rect(fill = "white", color = NA))+
+    scale_y_continuous(
+      breaks = c(0,-20)  # Only show the tick at 0 on the y-axis
+    )+
+    scale_fill_manual(values=c('paleturquoise','turquoise4'),labels = c("LD", "HD"))+
+    facet_wrap(.~side)+
+    ggtitle(paste('The effect of distraction in ',myroi))
+  
+   if (myoutputpath != ""){
+      outputflnm=file.path(myoutputpath,paste0(myroi, "_cognition.png"))
+    # print(outputflnm)
+     ggsave(outputflnm,p, width = 8, height = 6, dpi = 300)
+      message("Image saved to: ", outputflnm)
+    } else {
+      # No path specified, return a message
+      message("No save path provided. Image not saved.")
+    }
+
+  print(p)
+}
+
+visualize_allconditions<-function(mylongdata,myroi,myoutputpath=""){
+  # dataforfig<- ddply(mylongdata, c("process","pain","cognition","side"), summarise,
+  dataforfig<- ddply(mylongdata, c("process","temp","cognition","side"), summarise,
+                 N    = length(beta)/20,
+                 avgbeta = mean(beta,na.rm=T),
+                 sd   = sd(beta,na.rm=T),
+                 se   = sd / sqrt(N))
+
+  dataforfig <- dataforfig %>%
+    mutate(process = factor(process, levels = c( 'LD/LT','HD/LT','LD/HT','HD/HT')),
+           cognition = factor(cognition,levels = c( "highcognition","lowcognition")))
+
+  p<-ggplot(dataforfig,aes(temp,avgbeta,fill=process))+
+    geom_bar(stat="identity",  
+             position=position_dodge()) +
+    geom_errorbar(aes(ymin=avgbeta-se, ymax=avgbeta+se), width=.2,
+                   position=position_dodge(.9))+
+    scale_fill_manual(values=c('royalblue4','skyblue1','orangered4','orangered1'),name="Conditions")+
+    theme_minimal()+
+    theme(axis.text.x = element_text(size = 18,angle = 30, vjust = 0.5, hjust=1),
+          axis.title.y = element_blank(),
+          axis.title.x = element_blank(),
+          axis.text.y = element_text(size = 26),
+          strip.text = element_text(size = 26),
+          legend.text = element_text(size = 22),
+          legend.title = element_text(size = 26),
+          plot.title = element_text(size=26),
+          legend.position = "bottom",
+          plot.background = element_rect(fill = "white", color = NA),  # Set plot background to white
+            panel.background = element_rect(fill = "white", color = NA))+
+    scale_y_continuous(
+      breaks = c(0,20)  # Only show the tick at 0 on the y-axis
+    )+
+    facet_wrap(.~side)+
+    ggtitle(paste('The four conditions separately in ',myroi))
+    if (myoutputpath != ""){
+      outputflnm=file.path(myoutputpath,paste0(myroi, "_allcondition.png"))
+    # print(outputflnm)
+     ggsave(outputflnm,p, width = 8, height = 6, dpi = 300)
+      message("Image saved to: ", outputflnm)
+    } else {
+      # No path specified, return a message
+      message("No save path provided. Image not saved.")
+    }
+    # Save the last displayed plot as a PNG
+   
+    print(p)
+}
+
+
+
+```
+
+For each ROI (S1,S2, pIns) and side, ß estimates of each condition and main effect contrasts were visualized. The vertices within the ROIs were selected to be sensitive:
+
+- **MAIN effects** vertices: vertex pairs selected based on a response (activation to) temperature and cognitive demand effect, that is to have higher activity with higher temperature and higher activity in the low cognitive demand condition. --> the figure belows represent the check of this assumption. Note that no statistical test was run on this average layer activity, as the selection of the functional ROI was based on similar(but not the same!) data, that is, all comparison would show a  significant effect.
+
+### S1_activation
+
+```{r fig-S1_nolayer, fig.width=10,fig.height=11, fig.cap="S1 activation to each condition averaged across layers", echo=FALSE}
+inputpath="/Users/bala/Data/project-layerpain/groupavg_correctBET/layerdata/percondition/" 
+outputpath<-"/Users/bala/Documents/layerfMRI/E_stats/images/taskfmri/layerfigures/maineffectsfromROIavgacrosslayers_n30_revisedfigures"
+
+mylist<-list(roi=c('S1'))
+
+for (myroi in mylist$roi) {
+
+  mylongdata<-loaddata(myroi,pathtolayerdata = inputpath)
+  
+  mylongdata<-subset(mylongdata, subjid %in% includedsubj_n30$elhid)
+  levels(mylongdata$temp)<-c("HighTemp","LowTemp")
+  visualize_allconditions(mylongdata,myroi,outputpath)
+  visualize_effectoftemp(mylongdata,myroi,outputpath)
+  # 
+ 
+  visualize_effectofcogn(mylongdata,myroi,outputpath) #,outputpath
+  
+
+}
+
+
+```
+
+### S2_activation
+
+```{r fig-S2_nolayer, fig.width=10,fig.height=11,fig.cap="S2 activation to each condition averaged across layers",echo=FALSE}
+
+
+inputpath="/Users/bala/Data/project-layerpain/groupavg_correctBET/layerdata/percondition/"
+outputpath="/Users/bala/Documents/layerfMRI/E_stats/images/taskfmri/layerfigures/maineffectsfromROIavgacrosslayers_n30_revisedfigures"
+mylist<-list(roi=c('S2'))
+
+for (myroi in mylist$roi) {
+
+  mylongdata<-loaddata(myroi,pathtolayerdata = inputpath)
+  # includedsubj_n30 - is defined in the figure-behav_grpratingn30 chunk: 
+  mylongdata<-subset(mylongdata, subjid %in% includedsubj_n30$elhid)
+  
+  visualize_allconditions(mylongdata,myroi,outputpath)
+  visualize_effectoftemp(mylongdata,myroi,outputpath)
+
+  visualize_effectofcogn(mylongdata,myroi,outputpath) #,outputpath
+
+}
+
+
+```
+
+### pIns_activaiton
+
+```{r fig-pIns_nolayer, fig.width=10,fig.height=11,fig.cap="pIns activation to each condition averaged across layers",echo=FALSE}
+
+inputpath="/Users/bala/Data/project-layerpain/groupavg_correctBET/layerdata/percondition/"
+outputpath="/Users/bala/Documents/layerfMRI/E_stats/images/taskfmri/layerfigures/maineffectsfromROIavgacrosslayers_n30_revisedfigures"
+mylist<-list(roi=c('pIns'))
+
+for (myroi in mylist$roi) {
+
+  mylongdata<-loaddata(myroi,pathtolayerdata = inputpath)
+  # includedsubj_n30 - is defined in the figure-behav_grpratingn30 chunk: 
+  mylongdata<-subset(mylongdata, subjid %in% includedsubj_n30$elhid)
+  # print(head(mylongdata))
+  visualize_allconditions(mylongdata,myroi,outputpath)
+  visualize_effectoftemp(mylongdata,myroi,outputpath)
+
+  visualize_effectofcogn(mylongdata,myroi,outputpath) #,outputpath
+  
+
+}
+
+
+```
+
+
+## Brain activation as a function of layers {#laminardependency}
+
+For each ROI (S1,S2, pIns) and side, the effect of BU (main effect of temperature) and TD (main effect of cogntiive load) were calculated at each depth of the cortex. The pattern difference between the two processes was the main focus in this study\@ref(laminardependency). The interaction between processes was tested statistically \@ref(laminarstat). Additionally, each condition and the nociceptive effect (HT-LT) in each attentional level were also visualized.
+
+
+```{r functions-forimaging_layer, echo=FALSE}
+
+visualize_botheffect_perlayer<-function(mylongdata,myoutputpath=""){
+  myroi<-unique(mylongdata$roi)
+  print(myroi)
+  if (myroi=='S1') {
+    mybreaks=c(1,5.2,6.5,8,15.8,17.1,20)
+  } else if (myroi=='S2') {
+    mybreaks=c(1,5.2,9,11.7,17,18.8,20)
+  } else if (myroi=='pIns') {
+    mybreaks=c(1,3,6.9,8.8,13.7,16.8,20)
+  }
+  mids <- (head(mybreaks, -1) + tail(mybreaks, -1)) / 2
+  layernames <- c("VI","V","IV", "III", "II","I")
+  # msg<-sprintf("The number of subject from which we do the left figure: %d",length(unique(mylongdata[mylongdata$side=='left','subjid'])))
+  # print(msg)
+  # msg<-sprintf("The number of subject from which we do the right figure: %d",length(unique(mylongdata[mylongdata$side=='right','subjid'])))
+  # print(msg)
+  
+    
+  maki<-visdata %>%
+     group_by(side) %>%
+     summarise(n_subjects = n_distinct(subjid))
+  print("The number of subject from which we do the figure:")
+  print(maki)
+  
+  contrasts_df <- mylongdata %>%
+    mutate(process = as.character(process)) %>%
+    group_by(subjid, side,layeridx) %>% 
+    summarise(
+      pain = ((beta[process == 'LD/HT'] + beta[process == 'HD/HT'])-(beta[process == 'HD/LT'] + beta[process == 'LD/LT']))/2,
+      cogn = ((beta[process == 'LD/HT'] + beta[process == 'LD/LT'])-(beta[process == 'HD/HT'] + beta[process == 'HD/LT']))/2,
+          .groups = "drop") %>%
+    ungroup()
+
+  # print(head(contrasts_df))
+  derivedstuff <- contrasts_df %>%
+    pivot_longer(
+      cols = -c(subjid, side, layeridx),  # Keep these columns intact
+      names_to = "process",             # This will create a new column called "process" for the variable names
+      values_to = "beta"                # This will create a new column called "beta" for the values
+    )
+  #this is a calculation of within subject SEM calculation
+  dataforfig <- derivedstuff %>%
+    group_by(subjid) %>%
+    mutate(
+      subj_mean = mean(beta, na.rm = TRUE)  # Compute participant's mean across conditions
+    ) %>%
+    ungroup() %>%
+    mutate(
+      grand_mean = mean(beta, na.rm = TRUE),  # Compute overall group mean
+      subject_effect = subj_mean - grand_mean,  # Compute subject effect
+      adjusted_beta = beta - subject_effect  # Remove subject effect from observations
+    ) %>%
+    group_by(process,layeridx,side) %>%
+    summarise(
+      N = n(),
+      avgorigbeta=mean(beta, na.rm = TRUE),
+      avgbeta = mean(adjusted_beta, na.rm = TRUE),  # Compute mean of adjusted values
+      sd_adj = sd(adjusted_beta, na.rm = TRUE),  # Compute SD of adjusted values
+      M = n_distinct(subjid),  # Count number of unique participants (M)
+      sem_within = (sd_adj / sqrt(N)) * (M / (M - 1)),  # Apply Morey's correction
+      sd_within = (sd_adj) * (M / (M - 1)),  # Apply Morey's correction
+      .groups = "drop"
+    ) %>%
+    mutate(process = factor(process,levels=c("pain","cogn"))) %>%
+    mutate(process = recode(process,
+                           `pain` = "BU",  # Use backticks for levels that are not standard
+                           `cogn` = "TD"))
+
+
+
+
+    print(head(dataforfig))
+      p<-ggplot(dataforfig,aes(layeridx,avgbeta,group=process,colour=process))+ #avgbeta
+        geom_point()+
+        geom_line(size=2)+
+        geom_errorbar(aes(ymin = avgbeta - sem_within, ymax = avgbeta + sem_within), #avgbeta
+                      width = 0.2, linewidth = 1,
+                      position = position_dodge(width = 0.1))+
+        theme_minimal()+
+        theme(#axis.text = element_text(size=22),
+              # axis.title = element_text(size = 20),
+              axis.title = element_blank(),
+              axis.text.x = element_text(size = 12,angle = 30),   # Remove x-axis text axis.text.x = element_text(angle = 30, vjust = 0.5, hjust=1),
+              axis.text.y = element_text(size = 26),
+              strip.text = element_text(size = 26),
+              # legend.text = element_text(size = 22),
+              # legend.text = element_blank(),
+              # legend.title = element_text(size = 16),
+              legend.title = element_blank(),
+              legend.position = "none",
+              # legend.position = "bottom",
+              plot.background = element_rect(fill = "white", color = NA),  # Set plot background to white
+              panel.background = element_rect(fill = "white", color = NA))+
+      facet_wrap(.~side)+
+    # ggtitle(paste('The two process laminar profile in ',myroi))+
+        labs(x = "Cortical depth",
+             y = "Contrast estimates")+
+      scale_y_continuous(
+        breaks = c(0,20)  # Only show the tick at 0 on the y-axis
+      )+
+      #   scale_y_continuous(
+      #   breaks = c(0,.2)  # Only show the tick at 0 on the y-axis
+      # )+
+    expand_limits(y = 0) +
+        # scale_x_continuous(
+        #   breaks = c(mybreaks[1], mids, mybreaks[length(mybreaks)]),
+        #   labels = c("GM/WM", layernames, "pial"),
+        #   minor_breaks = mybreaks
+        # )
+        scale_x_continuous(
+          breaks = mybreaks,
+          minor_breaks = NULL,
+          labels = c("GM/WM", "", "", "","", "", "pial")
+        )
+
+    if (myoutputpath != ""){
+      outputflnm=file.path(myoutputpath,paste0(myroi, "_botheffects_perlayer.png"))
+    # print(outputflnm)
+     ggsave(outputflnm,p, width = 14, height = 6, dpi = 300)
+      message("Image saved to: ", outputflnm)
+    } else {
+      # No path specified, return a message
+      print("No save path provided. Image not saved.")
+    }
+
+
+    print(p)
+    return(derivedstuff)
+}
+
+perconditionvis<-function(mylongdata,myroi,myoutputpath=""){
+  
+  
+   if (myroi=='S1') {
+    mybreaks=c(1,5.2,6.5,8,15.8,17.1,20)
+  } else if (myroi=='S2') {
+    
+  } else if (myroi=='pIns') {
+    
+  }
+  
+  grouplvl_layerdata_cond<- ddply(mylongdata, c("process","layer","side"), summarise,
+                 N    = length(beta),
+                 avgbeta = mean(beta,na.rm=T),
+                 sd   = sd(beta,na.rm=T),
+                 se   = sd / sqrt(N)
+                 )
+  grouplvl_layerdata_cond <- grouplvl_layerdata_cond %>%
+    mutate(process = factor(process, levels = c( 'LD/LT','HD/LT','LD/HT','HD/HT'))) # 
+  p<-ggplot(grouplvl_layerdata_cond,aes(layer,avgbeta,group=process,colour=process))+ #
+    geom_point(stat = "identity", alpha = 0.8) + # Bar plot
+    geom_line(linewidth =4)+
+    geom_errorbar(aes(ymin = avgbeta - se, ymax = avgbeta + se),
+                  width = 0.2, color = "black", linewidth = 1.5)+
+    theme_minimal()+
+    theme(#axis.text.x = element_text(angle = 30, vjust = 0.5, hjust=1),
+
+          axis.text.x = element_text(size = 12,angle = 30),
+          #axis.text.y = element_blank(),
+          axis.title.x = element_blank(),
+          axis.text.y = element_text(size = 26),
+          axis.title.y = element_blank(),
+          strip.text = element_text(size = 26),
+          legend.text = element_text(size = 22),
+          legend.title = element_text(size = 26),
+          legend.position = "bottom",
+          plot.title = element_text(size=26),
+          plot.background = element_rect(fill = "white", color = NA),  # Set plot background to white
+          panel.background = element_rect(fill = "white", color = NA))+
+  scale_x_discrete(
+          breaks = c("layer1", "layer20"),
+          labels = c("GM/WM", "pial")
+        )+
+    # labs(color = "conditions", fill = "conditions")+
+    scale_colour_manual(values=c('royalblue4','skyblue1','orangered4','orangered1'),name="Conditions")+
+    ggtitle(myroi)+
+    facet_grid(.~side)
+
+  if (myoutputpath != ""){
+    outputflnm=file.path(myoutputpath,paste0(myroi, "_percondition_perlayer.png"))
+  # print(outputflnm)
+   ggsave(outputflnm,p, width = 16, height = 9, dpi = 300)
+    message("Image saved to: ", outputflnm)
+  } else {
+    # No path specified, return a message
+    message("No save path provided. Image not saved.")
+  }
+
+  print(p)
+}
+
+
+modelfitting_2way <- function(myroi,
+                              modeltype,
+                              contrasttype='nociception',
+                              mylist=list(side=c('left','right')),
+                         inclsubj=includedsubj_n30,
+                         mydata='/Users/bala/Data/project-layerpain/groupavg_correctBET/layerdata/percondition/',
+                         myoutputpath='') {
+
+  mylongdata<-loaddata(myroi,pathtolayerdata =mydata)
+  if (contrasttype=='nociception'){
+  contrasts_df <- mylongdata %>%
+    mutate(process = as.character(process)) %>%
+    group_by(subjid, side,layer,layeridx) %>%
+    summarise(
+      nociceptioninHA = beta[process == 'HAHT'] - beta[process == 'HALT'],
+      nociceptioninLA = beta[process == 'LAHT'] - beta[process == 'LALT']
+    ) %>%
+    ungroup()
+  } else if (contrasttype=='maineff') {
+      contrasts_df <- mylongdata %>%
+        mutate(process = as.character(process)) %>%
+        group_by(subjid, side,layer, layeridx) %>%
+        summarise(
+          nociception = ((beta[process == 'LD/HT'] + beta[process == 'HD/HT'])-(beta[process == 'HD/LT'] + beta[process == 'LD/LT']))/2,
+          distraction = ((beta[process == 'LD/HT'] + beta[process == 'LD/LT'])-(beta[process == 'HD/HT'] + beta[process == 'HD/LT']))/2,
+              .groups = "drop") %>%
+        ungroup()
+  }
+
+
+  derivedstuff<-melt(contrasts_df, id.vars=c("subjid", "side","layer","layeridx"),
+        variable.name="process",
+      value.name="beta")
+  # print(head(derivedstuff))
+  mymodels<-c()
+  for (myside in mylist$side){
+    cat(paste(rep("-", 50), collapse = ""), "\n")
+    msg <- sprintf("The %s region and %s side", myroi, myside)
+    print(msg)
+
+
+    moddata<-subset(derivedstuff, subjid %in% inclsubj$elhid & side %in% myside)
+
+    moddata['layeridx_scaled'] <- scale(moddata$layeridx)
+    print('-----')
+    print('This is the data frame header which we use for modelling:')
+    print(head(moddata))
+    if (modeltype== 'factor') {
+      modell<-lmer(beta~process*layer+(1|subjid),data=moddata)
+
+      coefs <- summary(modell)$coefficients
+      int_rows <- grepl("^process[^:]*:layer", rownames(coefs))
+      p_int <- coefs[int_rows, "Pr(>|t|)"]
+      corrected_p_vals <- p.adjust(p_int, method = "BH")  # Adjust p-values using FDR method
+      print(corrected_p_vals)
+      #this was corrected for all test, however, it would make more sense to only focus on the interaction family,as we want to make only 20 tests, and not more...
+      # p_vals <- summary(modell)$coefficients[, "Pr(>|t|)"]  # Extract p-values from the model summary
+      # corrected_p_vals <- p.adjust(p_vals, method = "BH")  # Adjust p-values using FDR method
+      significant_indices <- corrected_p_vals < 0.05
+      significant_p_vals <- corrected_p_vals[significant_indices]
+      significant_names <- names(corrected_p_vals)[significant_indices]
+      cat(paste(rep("-", 50), collapse = ""), "\n")
+      print('the signficant factor levels from our model after FDR correction:')
+      print(significant_names)
+
+      modelparams<-parameters::model_parameters(modell)
+      print(modelparams)
+      tableforsave<-modelparams[1:40,1:9]
+      tableforsave$p_fdr<-NA
+      tableforsave[int_rows,"p_fdr"]<-corrected_p_vals
+      # tableforsave$p_fdr<-corrected_p_vals
+      numeric_cols <- sapply(tableforsave, is.numeric)
+      tableforsave[numeric_cols] <- lapply(tableforsave[numeric_cols], function(x) round(x, 2))
+      tableforsave[c('p','p_fdr')] <- lapply(tableforsave[c('p','p_fdr')], function(x) {
+              x <- as.character(x)
+              x[x == "0"] <- "<.001"
+              return(x)
+          })
+      print(tableforsave)
+
+
+    } else if (modeltype=='continouslin') {
+      modell<-lmer(beta~process*layeridx_scaled+(1|subjid),data=moddata)
+      modelparams<-parameters::model_parameters(modell)
+      tableforsave<-modelparams[1:6,1:9]
+      numeric_cols <- sapply(tableforsave, is.numeric)
+      tableforsave[numeric_cols] <- lapply(tableforsave[numeric_cols], function(x) round(x, 2))
+      tableforsave[c('p')] <- lapply(tableforsave[c('p')], function(x) {
+              x <- as.character(x)
+              x[x == "0"] <- "<.001"
+              return(x)
+          })
+    } else if (modeltype=='continousec') {
+      modell<-lmer(beta~process*(layeridx_scaled+I(layeridx_scaled^2))+(1|subjid),data=moddata)
+      modelparams<-parameters::model_parameters(modell)
+      tableforsave<-modelparams[1:6,1:9]
+      numeric_cols <- sapply(tableforsave, is.numeric)
+      tableforsave[numeric_cols] <- lapply(tableforsave[numeric_cols], function(x) round(x, 2))
+      tableforsave[c('p')] <- lapply(tableforsave[c('p')], function(x) {
+              x <- as.character(x)
+              x[x == "0"] <- "<.001"
+              return(x)
+          })
+      
+
+    }
+    modell_nointeract<-lmer(beta~process+(layeridx_scaled+I(layeridx_scaled^2))+(1|subjid),data=moddata)
+    print('--------------------------------------------------\n')
+    print('The significance of including the interaction terms:\n')
+    print(anova(modell,modell_nointeract))
+    print(summary(modell))
+    print(anova(modell))
+
+
+      if (myoutputpath != ""){
+        estimatefilnm=file.path(myoutputpath,modeltype,paste0(myroi,'_',myside),paste0(myroi,'_',myside,'_', "robustmodelestimation.csv"))
+        output_dir <- dirname(estimatefilnm)
+        if (!dir.exists(output_dir)) {
+          dir.create(output_dir, recursive = TRUE)
+        }
+        write.csv(tableforsave, file = estimatefilnm, row.names = FALSE)
+        message("Image saved to: ", estimatefilnm)
+    } else {
+      # No path specified, return a message
+      print("No save path provided. Image not saved.")
+    }
+    mymodels[[myside]]<-modell
+  }
+  return(mymodels)
+}
+
+
+modelfitting_handledepthdependence <- function(myroi,
+                              modeltype,
+                              contrasttype='nociception',
+                              mylist=list(side=c('left','right')),
+                         inclsubj=includedsubj_n30,
+                         mydata='/Users/bala/Data/project-layerpain/groupavg_correctBET/layerdata/percondition/',
+                         myoutputpath='') {
+
+  mylongdata<-loaddata(myroi,pathtolayerdata =mydata)
+  if (contrasttype=='nociception'){
+  contrasts_df <- mylongdata %>%
+    mutate(process = as.character(process)) %>%
+    group_by(subjid, side,layer,layeridx) %>%
+    summarise(
+      nociceptioninHA = beta[process == 'HAHT'] - beta[process == 'HALT'],
+      nociceptioninLA = beta[process == 'LAHT'] - beta[process == 'LALT']
+    ) %>%
+    ungroup()
+  } else if (contrasttype=='maineff') {
+      contrasts_df <- mylongdata %>%
+        mutate(process = as.character(process)) %>%
+        group_by(subjid, side,layer, layeridx) %>%
+        summarise(
+          nociception = ((beta[process == 'LD/HT'] + beta[process == 'HD/HT'])-(beta[process == 'HD/LT'] + beta[process == 'LD/LT']))/2,
+          distraction = ((beta[process == 'LD/HT'] + beta[process == 'LD/LT'])-(beta[process == 'HD/HT'] + beta[process == 'HD/LT']))/2,
+              .groups = "drop") %>%
+        ungroup()
+  }
+
+
+  derivedstuff<-melt(contrasts_df, id.vars=c("subjid", "side","layer","layeridx"),
+        variable.name="process",
+      value.name="beta")
+  # print(head(derivedstuff))
+  mymodels<-c()
+  for (myside in mylist$side){
+    cat(paste(rep("-", 50), collapse = ""), "\n")
+    msg <- sprintf("The %s region and %s side", myroi, myside)
+    print(msg)
+
+
+    moddata<-subset(derivedstuff, subjid %in% inclsubj$elhid & side %in% myside)
+
+    moddata['layeridx_scaled'] <- scale(moddata$layeridx)
+    print('-----')
+    print('This is the data frame header which we use for modelling:')
+    print(head(moddata))
+    if (modeltype== 'factor') {
+      # modell<-lmer(beta~process*layer+(1|subjid),data=moddata)  
+      modell<-lmer(beta~process*layer+(1|subjid),data=moddata)
+      # m <- lme(
+      #     y ~ process * depth,
+      #     random = ~ 1 | subject,
+      #     correlation = corAR1(form = ~ depth_index | profile),
+      #     data = dat
+      # )
+
+      coefs <- summary(modell)$coefficients
+      int_rows <- grepl("^process[^:]*:layer", rownames(coefs))
+      p_int <- coefs[int_rows, "Pr(>|t|)"]
+      corrected_p_vals <- p.adjust(p_int, method = "BH")  # Adjust p-values using FDR method
+      print(corrected_p_vals)
+      #this was corrected for all test, however, it would make more sense to only focus on the interaction family,as we want to make only 20 tests, and not more...
+      # p_vals <- summary(modell)$coefficients[, "Pr(>|t|)"]  # Extract p-values from the model summary
+      # corrected_p_vals <- p.adjust(p_vals, method = "BH")  # Adjust p-values using FDR method
+      significant_indices <- corrected_p_vals < 0.05
+      significant_p_vals <- corrected_p_vals[significant_indices]
+      significant_names <- names(corrected_p_vals)[significant_indices]
+      cat(paste(rep("-", 50), collapse = ""), "\n")
+      print('the signficant factor levels from our model after FDR correction:')
+      print(significant_names)
+
+      modelparams<-parameters::model_parameters(modell)
+      print(modelparams)
+      tableforsave<-modelparams[1:40,1:9]
+      tableforsave$p_fdr<-NA
+      tableforsave[int_rows,"p_fdr"]<-corrected_p_vals
+      # tableforsave$p_fdr<-corrected_p_vals
+      numeric_cols <- sapply(tableforsave, is.numeric)
+      tableforsave[numeric_cols] <- lapply(tableforsave[numeric_cols], function(x) round(x, 2))
+      tableforsave[c('p','p_fdr')] <- lapply(tableforsave[c('p','p_fdr')], function(x) {
+              x <- as.character(x)
+              x[x == "0"] <- "<.001"
+              return(x)
+          })
+      print(tableforsave)
+
+
+    } else if (modeltype=='continouslin') {
+      modell<-lmer(beta~process*layeridx_scaled+(1|subjid),data=moddata)
+      modelparams<-parameters::model_parameters(modell)
+      tableforsave<-modelparams[1:6,1:9]
+      numeric_cols <- sapply(tableforsave, is.numeric)
+      tableforsave[numeric_cols] <- lapply(tableforsave[numeric_cols], function(x) round(x, 2))
+      tableforsave[c('p')] <- lapply(tableforsave[c('p')], function(x) {
+              x <- as.character(x)
+              x[x == "0"] <- "<.001"
+              return(x)
+          })
+    } else if (modeltype=='continousec') {
+      modell<-lmer(beta~process*(layeridx_scaled+I(layeridx_scaled^2))+(1|subjid),data=moddata)
+      modelparams<-parameters::model_parameters(modell)
+      tableforsave<-modelparams[1:6,1:9]
+      numeric_cols <- sapply(tableforsave, is.numeric)
+      tableforsave[numeric_cols] <- lapply(tableforsave[numeric_cols], function(x) round(x, 2))
+      tableforsave[c('p')] <- lapply(tableforsave[c('p')], function(x) {
+              x <- as.character(x)
+              x[x == "0"] <- "<.001"
+              return(x)
+          })
+
+    }
+
+    print(summary(modell))
+    print(anova(modell))
+
+
+      if (myoutputpath != ""){
+        estimatefilnm=file.path(myoutputpath,modeltype,paste0(myroi,'_',myside),paste0(myroi,'_',myside,'_', "robustmodelestimation.csv"))
+        output_dir <- dirname(estimatefilnm)
+        if (!dir.exists(output_dir)) {
+          dir.create(output_dir, recursive = TRUE)
+        }
+        write.csv(tableforsave, file = estimatefilnm, row.names = FALSE)
+        message("Image saved to: ", estimatefilnm)
+    } else {
+      # No path specified, return a message
+      print("No save path provided. Image not saved.")
+    }
+    mymodels[[myside]]<-modell
+  }
+  return(mymodels)
+}
+
+modelfitting_comparison <- function(myroi,
+                              mylist=list(side=c('left','right')),
+                         inclsubj=includedsubj_n30,
+                         mydata='/Users/bala/Data/project-layerpain/groupavg_correctBET/layerdata/percondition/',
+                         myoutputpath='') {
+
+    mylongdata<-loaddata(myroi,pathtolayerdata =mydata)
+
+    contrasts_df <- mylongdata %>%
+      mutate(process = as.character(process)) %>%
+      group_by(subjid, side,layer, layeridx) %>%
+      summarise(
+        nociception = ((beta[process == 'LD/HT'] + beta[process == 'HD/HT'])-(beta[process == 'HD/LT'] + beta[process == 'LD/LT']))/2,
+        distraction = ((beta[process == 'LD/HT'] + beta[process == 'LD/LT'])-(beta[process == 'HD/HT'] + beta[process == 'HD/LT']))/2,
+            .groups = "drop") %>%
+      ungroup()
+
+
+
+  derivedstuff<-melt(contrasts_df, id.vars=c("subjid", "side","layer","layeridx"),
+        variable.name="process",
+      value.name="beta")
+
+  for (myside in mylist$side){
+    cat(paste(rep("-", 50), collapse = ""), "\n")
+    msg <- sprintf("The %s region and %s side", myroi, myside)
+    print(msg)
+
+    moddata<-subset(derivedstuff, subjid %in% inclsubj$elhid & side %in% myside)
+
+    moddata['layeridx_scaled'] <- scale(moddata$layeridx)
+    # print(head(moddata))
+
+    model_noint<-lmer(beta~process+layeridx_scaled+(1|subjid),data=moddata)
+
+    model_linear<-lmer(beta~process*layeridx_scaled+(1|subjid),data=moddata)
+
+
+
+    model_quadratic<-lmer(beta~process*(layeridx_scaled+I(layeridx_scaled^2))+(1|subjid),data=moddata)
+
+    modell_third<-lmer(beta~process*(layeridx_scaled+I(layeridx_scaled^2)+I(layeridx_scaled^3))+(1|subjid),data=moddata)
+
+
+    # print(anova(model_noint,model_linear,model_quadratic))
+    model_quadratic_noint<-lmer(beta~process+(layeridx_scaled+I(layeridx_scaled^2))+(1|subjid),data=moddata)
+    model_quadratic<-lmer(beta~process*(layeridx_scaled+I(layeridx_scaled^2))+(1|subjid),data=moddata)
+    print(anova(model_linear,model_quadratic))
+
+  }
+
+}
+
+compute_auc <- function(betanull,beta_linear, beta_quadratic) {
+  quadratic_function <- function(x) {
+    # print(betanull)
+    betanull+(beta_linear * x) + (beta_quadratic * x^2)
+  }
+  # print(x_min)
+  x_min <-  -1.646822  # Lower bound of layeridx_scaled
+  x_max <-  1.646822  # Upper bound of layeridx_scaled
+
+  result <- integrate(quadratic_function, lower = x_min, upper = x_max)
+  return(result$value)
+}
+
+
+behaviorcorrelation<-function(datatomylaminarimaging,
+                              varXnm='',
+                              varYnm='',
+                              modeltyp="linear",
+                              includedsubj=includedsubj_n30,
+                              mylist=list(roi=c('S1','S2','pIns'),
+                                           side=c('left','right')),
+                              myoutputpath="") {
+
+    #put here a hint about the possible variables from which one can select for the correlation)
+
+      for (myroi in mylist$roi) {
+        roispeficdataset<-data.frame()
+        for (myside in mylist$side){
+
+          msg <- sprintf("The %s region and %s side", myroi, myside)
+          print(msg)
+
+          mylongdata<-loaddata(myroi,pathtolayerdata=datatomylaminarimaging)
+
+          contrasts_df <- mylongdata %>%
+              mutate(process = as.character(process)) %>%
+              group_by(subjid, side,layer, layeridx) %>%
+              summarise(
+                nociception = ((beta[process == 'HD/HT'] + beta[process == 'LD/HT'])-(beta[process == 'HD/LT'] + beta[process == 'LD/LT']))/2,
+                attention = ((beta[process == 'LD/HT'] + beta[process == 'LD/LT'])-(beta[process == 'HD/HT'] + beta[process == 'HD/LT']))/2,
+                    .groups = "drop") %>%
+              ungroup()
+
+          derivedstuff<-melt(contrasts_df, id.vars=c("subjid", "side","layer","layeridx"),
+              variable.name="process",
+            value.name="beta")
+
+          moddata<-subset(derivedstuff, subjid %in% includedsubj$elhid & side %in% myside)
+          moddata$layeridx_scaled <- scale(moddata$layeridx)
+
+          cat(sprintf("The number of participants for %s side: %d\n",
+                      myside,
+                      dplyr::n_distinct(moddata[moddata$side==myside,'subjid'])))
+
+
+          if (modeltyp == 'linear') {
+
+              mymodel<-lmer(beta~process*layeridx_scaled+(1+process:layeridx_scaled|subjid),data=moddata)
+
+              individrndslopes<-coef(mymodel)$subjid
+              individrndslopes$elhid<-rownames(individrndslopes)
+              individrndslopes <- individrndslopes %>%
+                rowwise() %>%
+                mutate(linear_TD= layeridx_scaled+`processattention:layeridx_scaled`) %>%
+                mutate(linear_BU=layeridx_scaled+`processnociception:layeridx_scaled`) %>%
+                mutate(lineardiff= `processattention:layeridx_scaled`-`processnociception:layeridx_scaled`) %>%
+                ungroup()
+
+              selectedcolumns<-c('effofcogntask','effoftemperature','side','perc_correct_diff',
+                                         'lineardiff','linear_TD','linear_BU')
+
+          } else if (modeltyp == 'quadratic') {
+
+            mymodel<-lmer(beta~process*(layeridx_scaled+I(layeridx_scaled^2))+(1+process:(layeridx_scaled+I(layeridx_scaled^2))|subjid),data=moddata)
+
+            individrndslopes<-coef(mymodel)$subjid
+              individrndslopes$elhid<-rownames(individrndslopes)
+              individrndslopes <- individrndslopes %>%
+                rowwise() %>%
+                mutate(linear_TD= layeridx_scaled+`processattention:layeridx_scaled`) %>%
+                mutate(linear_BU=layeridx_scaled+`processnociception:layeridx_scaled`) %>%
+                mutate(lineardiff= `processattention:layeridx_scaled`-`processnociception:layeridx_scaled`) %>%
+                mutate(quadr_TD= I(layeridx_scaled^2)+`processattention:I(layeridx_scaled^2)`) %>%
+                mutate(quadr_BU=I(layeridx_scaled^2)+`processnociception:I(layeridx_scaled^2)`) %>%
+
+                mutate(quadrdiff =`processattention:I(layeridx_scaled^2)`-`processnociception:I(layeridx_scaled^2)`) %>%
+
+                mutate(AUC_TD = compute_auc(`(Intercept)`+processattention,
+                                            linear_TD,
+                                            quadr_TD)) %>%
+                mutate(AUC_BU = compute_auc(`(Intercept)`,
+                                            linear_BU,
+                                            quadr_BU)) %>%
+                mutate(AUC_diff = AUC_TD-AUC_BU) %>%
+                ungroup()
+
+              selectedcolumns<-c('AUC_diff','effofcogntask','effoftemperature','side',
+                                   'AUC_TD','AUC_BU',"(Intercept)",'lineardiff','quadrdiff')
+
+
+          } else {
+
+            print('Select correct modelling: linear or quadratic model of tha data!')
+
+          }
+          # options(contrasts = c("contr.sum","contr.poly"))
+
+          # this is to visualize the fitted values of the model:
+          # moddata$fitted<-fitted(mymodel)
+          #more details can be seen in the interimsummary_Januar25.Rmd in the modelling-layerasfactor cell. T
+
+
+          # options(contrasts = c("contr.treatment", "contr.poly"))
+
+
+            if (myside=="left"){
+              left_sidedroidata<-individrndslopes
+              left_sidedroidata$side<-factor("left",levels = c("left","right"))
+            } else if (myside=="right"){
+              right_sidedroidata<-individrndslopes
+              right_sidedroidata$side<-factor("right",levels = c("left","right"))
+            }
+        }
+
+            roispeficdataset<-rbind(left_sidedroidata,right_sidedroidata)
+            # print(head(roispeficdataset))
+            #load behavior data
+            behavdata<-behavioreffects()
+            mymergeddata<-merge(roispeficdataset,behavdata,by = "elhid")
+            # mymergeddata<-merge(mymergeddata,perc_diff,by = "elhid")
+
+            long_data <- mymergeddata[,selectedcolumns]
+            # print('The stat test p value report two-sided test!')
+            sideoftest="two.sided"
+            cat(sprintf("The stat test p value report %s test! \n", sideoftest))
+            p<-ggplot(long_data, aes(x = get(varXnm), y = get(varYnm))) +
+                geom_point(alpha = 0.6, color = "black",size=6) +
+                geom_smooth(formula = y ~ x,method = "lm", color = "black") +  # Add linear trend
+                facet_wrap(~modelparams, scales = "free_x") +  # Separate plots for each predictor
+              geom_hline(yintercept = 0, color = "black", linetype = "dashed",linewidth = 0.5, alpha = 0.2) +  # Add vertical line at x=0
+              # annotate("text", x = -Inf, y = 0, label = "0", color = "black", size = 8, hjust = 0) +
+                theme_minimal() +
+              theme(axis.title.x = element_text(size = 26),
+                    axis.title.y = element_text(size = 18),
+                    #axis.text = element_blank(),
+                 axis.text.y = element_text(size = 26),
+                 axis.text.x = element_text(size = 12),
+                    strip.text = element_text(size = 26),
+                    panel.grid.major = element_blank(),
+                    panel.grid.minor = element_blank(),
+                    panel.border = element_blank(),
+                    panel.background = element_blank())+
+              facet_wrap(.~side,scales = "free_x")+
+                stat_cor(alternative = sideoftest,method = "spearman",label.y = -5,size=12)+ #greater/less
+                labs(title = paste("Correlation between bevhavior and model parameters in the ", myroi),
+                     x = "Relative agranular involvement",#"",#x = "Superficial shift",
+                     y = "Behavioral effect of distraction analgesia")#"")#y = "Behavioral effect of distraction analgesia")
+            # hm<-paste0(myroi,".png")
+            # outputflnm=file.path("C:/Users/lenov/Documents/layerfMRI/E_stats/images/taskfmri/laminarbrainactivitycorrelation/auc", hm)
+            # ggsave(outputflnm, width = 12, height = 6, dpi = 300)
+            # print(outputflnm)
+
+            if (myoutputpath != ""){
+              outputflnm=file.path(myoutputpath,paste0(myroi, "_correlationwithbehav.png"))
+            # print(outputflnm)
+             ggsave(outputflnm,p, width = 14, height = 6, dpi = 300)
+              message("Image saved to: ", outputflnm)
+            } else {
+              # No path specified, return a message
+              print("No save path provided. Image not saved.")
+            }
+
+            print(p)
+
+}
+}
+
+
+```
+
+### S1_layeractivation {.tabset}
+
+#### Plots-S1_layeractivation (layers=20)
+
+```{r figure-laminarprofileS1_maineffvertices,fig.width=10,fig.height=6,echo=FALSE}
+
+mylist<-list(roi=c('S1')) #,'S2','pIns'
+inputpath="/Users/bala/Data/project-layerpain/groupavg_correctBET/layerdata/percondition/"
+myoutputpath<-"/Users/bala/Documents/layerfMRI/E_stats/images/tomanuscipt/firstdrafts/laminardistribution/maineffectcontrasts/revisedplots/"
+
+for (myroi in mylist$roi) {
+  print(myroi)
+  mylongdata<-loaddata(myroi,pathtolayerdata = inputpath)
+  visdata<-subset(mylongdata, subjid %in% includedsubj_n30$elhid)
+  
+  dataonfigure<-visualize_botheffect_perlayer(visdata,myoutputpath) #myoutputpath
+  perconditionvis(mylongdata,myroi,myoutputpath)
+
+}
+```
+
+#### Stats-S1_layeractivation (layers=20)
+
+```{r stat-modelfitS1,echo=FALSE}
+mylist<-list(roi=c('S1'))#,'S2','pIns'))
+thedatawhatweworkwith = "/Users/bala/Data/project-layerpain/groupavg_correctBET/layerdata/percondition/"
+modelestimateoutput = ""
+for (theroi in mylist$roi) {
+  #
+  maki<-modelfitting_2way(theroi,
+                    modeltype = 'continousec', #'factor','continouslin','continousec'
+                    contrasttype = 'maineff', #,'maineff', nociception
+                    mydata = thedatawhatweworkwith,
+                    inclsubj=includedsubj_n30,
+                    myoutputpath = modelestimateoutput)
+
+}
+```
+
+### S2_layeractivation {.tabset}
+#### Plots-S2 (layers=20)
+```{r figure-laminarprofileS2,fig.width=10,fig.height=6,echo=FALSE}
+
+mylist<-list(roi=c('S2')) #,'S2','pIns'
+inputpath="/Users/bala/Data/project-layerpain/groupavg_correctBET/layerdata/percondition/"
+myoutputpath<-"/Users/bala/Documents/layerfMRI/E_stats/images/tomanuscipt/firstdrafts/laminardistribution/maineffectcontrasts/revisedplots/"
+
+for (myroi in mylist$roi) {
+  print(myroi)
+  mylongdata<-loaddata(myroi,pathtolayerdata = inputpath)
+  visdata<-subset(mylongdata, subjid %in% includedsubj_n30$elhid)
+  
+  dataonfigure<-visualize_botheffect_perlayer(visdata,myoutputpath) #myoutputpath
+  perconditionvis(mylongdata,myroi,myoutputpath)
+
+}
+```
+
+#### Stats-S2 (layers=20)
+
+```{r stat-modelfitS2}
+mylist<-list(roi=c('S2'))#,'S2','pIns'))
+thedatawhatweworkwith = "/Users/bala/Data/project-layerpain/groupavg_correctBET/layerdata/percondition/"
+modelestimateoutput = ""
+for (theroi in mylist$roi) {
+  #
+  maki<-modelfitting_2way(theroi,
+                    modeltype = 'continousec', #'factor','continouslin','continousec'
+                    contrasttype = 'maineff', #,'maineff', nociception
+                    mydata = thedatawhatweworkwith,
+                    inclsubj=includedsubj_n30,
+                    myoutputpath = modelestimateoutput)
+
+}
+```
+### pIns_layerctivation {.tabset}
+#### Plots-pIns (layers=20)
+```{r figure-laminarprofilepIns,fig.width=10,fig.height=6,echo=FALSE}
+
+mylist<-list(roi=c('pIns')) #,'S2','pIns'
+inputpath="/Users/bala/Data/project-layerpain/groupavg_correctBET/layerdata/percondition/"
+myoutputpath<-"/Users/bala/Documents/layerfMRI/E_stats/images/tomanuscipt/firstdrafts/laminardistribution/maineffectcontrasts/revisedplots/"
+
+for (myroi in mylist$roi) {
+  print(myroi)
+  mylongdata<-loaddata(myroi,pathtolayerdata = inputpath)
+  visdata<-subset(mylongdata, subjid %in% includedsubj_n30$elhid)
+  
+  dataonfigure<-visualize_botheffect_perlayer(visdata,myoutputpath) #myoutputpath
+  perconditionvis(mylongdata,myroi,myoutputpath)
+
+}
+```
+
+#### Stats-pIns (layers=20)
+
+```{r stat-modelfitpIns}
+mylist<-list(roi=c('pIns'))#,'S2','pIns'))
+thedatawhatweworkwith = "/Users/bala/Data/project-layerpain/groupavg_correctBET/layerdata/percondition/"
+modelestimateoutput = ""
+for (theroi in mylist$roi) {
+  #
+  maki<-modelfitting_2way(theroi,
+                    modeltype = 'continousec', #'factor','continouslin','continousec'
+                    contrasttype = 'maineff', #,'maineff', nociception
+                    mydata = thedatawhatweworkwith,
+                    inclsubj=includedsubj_n30,
+                    myoutputpath = modelestimateoutput)
+
+}
+```
+### Compare model fit (quadratic VS linear)
+```{r comparequadraticmodels}
+
+
+mylist<-list(roi=c('S1','S2','pIns'))
+
+thedatawhatweworkwith = "/Users/bala/Data/project-layerpain/groupavg_correctBET/layerdata/percondition"
+modelestimateoutput <- ""
+for (theroi in mylist$roi) {
+
+  modelfitting_comparison(theroi,
+                    mydata = thedatawhatweworkwith,
+                    inclsubj=includedsubj_n30,
+                    myoutputpath = modelestimateoutput)
+
+}
+```
+
+---
+
+
+## Random slope contrast correlation with behavior and imaging data {#correlation .tibble}
+
+### Plot-allregion_correlation
+
+```{r figure-behavcorrelation,fig.width=11,fig.height=7}
+inputpath="/Users/bala/Data/project-layerpain/groupavg_correctBET/layerdata/percondition"
+
+outputpathhere="/Users/bala/Documents/layerfMRI/E_stats/images/tomanuscipt/firstdrafts/laminardistribution/maindata_correlationwithbehavior/with_labels"
+behaviorcorrelation(datatomylaminarimaging = inputpath,
+                    modeltyp = 'quadratic', #quadratic
+                    varXnm = 'AUC_diff', #'lineardiff','linear_TD','linear_BU' , 'AUC_diff'
+                    varYnm = 'effofcogntask', #it can be other behavior variable such as 'effofcogntask','effoftemperature','side','perc_correct_diff',
+                    myoutputpath=outputpathhere) 
+
+```
+
+
+## Sensitivity analysis of ROI definition {#supplanalys}
+
+The above specified pipeline was *a-priori* defined, each decision point was set and rationalised theoretically before looking in the reported laminar profile. However, as the laminar profile in the context of pain was not previously investigated we might not have the best choices along the pipeline. Therefore, we provide here some additional exploration of different choices of the steps in the analysis. **The main conclusion is that, the results seem to be robust, and do not depend on our choice.**
+
+The core of the pipeline is here, below the lists details the alteration from this (hint: the **bold** parts are changed in the sensitivity analysis below).
+
+The following steps were investigated from the below detailed analytical pipeline, and in each step the original, above reported analytical decision is in bold. The **group level** effects of cognitive demand and temperature was entered in a conjunction analysis, and vertex-pairs showing **the highest effect(top200 vertex pairs)** **of this main effect conjunction (cognitive demand AND temperature)** **in the deeper depth of the cortex (75% of the cortex from WM/GM surface towards the pial surface)** was selected for further layer level analysis.
+
+The rationale was to minimize superficial bias (deeper 75% for vertex pair selection) and select individually a decent number of vertices from the ROI, which was defined based on anatomical and group level activation (calculated from smoothed data, therefore superficial bias has been present to a certain amount).
+
+1. The number of included vertex pairs/"columns" \@ref(allpositivevertices):
+  - **Top 200 vertex pairs (original)**
+  - All POSITIVE vertex pairs
+  - Individual smoothed mask
+
+
+### The number of included vertex pairs {#allpositivevertices}
+
+Part of the group level activation cluster (+anatomical restriction) was selected based on different criteria on the stat of the main effect conjunction contrasts. Originally, the top200 vertex pairs was selected, but it might be tricky as the max selection can lead weird behavior.
+
+- **All POSITIVE vertices** of the group level mask: using the POSITIVE contrast estimate (based on t-stat) from the group level mask. The reversed U-shape profile can be observed and the superficial shift seems to be very similar visually and statistically to the top200 selection.
+
+- **Indiviudal level smoothed masks** : GLM and corresponding conjunction analysis was performed on the individual, smoothed images (in the preprocessing step), which were used with a threshold of 1 to select the most active vertices of each indiviudal. Note that this selection is prone to superficial bias, and signal outside the ROI.
+
+
+
+
+#### maineffvertices_allPOSvertices (layers=20) {.tabset}
+
+##### Plot of all ROI with vertices showing the effect (positive vertices)
+```{r figure-laminarprofile_maineffvertices_allposvertices,fig.width=10,fig.height=6,echo=FALSE}
+
+mylist<-list(roi=c('S1','S2','pIns')) #'S1','S2','pIns'
+inputpath="/Users/bala/Data/project-layerpain/groupavg_correctBET/layerdata/positivevertices_percondition/"
+myoutputpath <- ""
+for (myroi in mylist$roi) {
+  print(myroi)
+  mylongdata<-loaddata(myroi,pathtolayerdata = inputpath)
+  visdata<-subset(mylongdata, subjid %in% includedsubj_n30$elhid)
+  perconditionvis(visdata,myroi,myoutputpath)
+  dataonfigure<-visualize_botheffect_perlayer(visdata,myoutputpath) #myoutputpath
+}
+```
+
+##### Stat of all ROI with vertices showing the effect (positive vertices)
+```{r stat-laminarprofile_maineffvertices_allposvertices_2way}
+
+mylist<-list(roi=c('S1','S2','pIns'))#,'S2','pIns'))
+
+thedatawhatweworkwith = "/Users/bala/Data/project-layerpain/groupavg_correctBET/layerdata/positivevertices_percondition/"
+modelestimateoutput<-"/Users/bala/Documents/layerfMRI/E_stats/statisticalmodels/modelinteractionsignifcomnibus_originalsensitivity"
+for (theroi in mylist$roi) {
+  
+  maki<-modelfitting_2way(theroi,
+                    modeltype = 'continousec', #'factor','continouslin','continousec'
+                    contrasttype = 'maineff', #,'maineff', nociception
+                    mydata = thedatawhatweworkwith,
+                    inclsubj=includedsubj_n30,
+                    myoutputpath = modelestimateoutput)
+
+}
+
+```
+##### Correlation with behavior in all ROI with vertices showing the effect (positive vertices)
+```{r stat_CORRELATION_maineffvertices_allposvertices,fig.width=11,fig.height=7}
+inputpath="/Users/bala/Data/project-layerpain/groupavg_correctBET/layerdata/positivevertices_percondition/"
+outputpathhere=""
+behaviorcorrelation(datatomylaminarimaging = inputpath,
+                    modeltyp = 'quadratic', #quadratic
+                    varXnm = 'AUC_diff', #'lineardiff','linear_TD','linear_BU' , 'AUC_diff'
+                    varYnm = 'effofcogntask',
+                    myoutputpath=outputpathhere) #it can be other behavior variable such as 'effofcogntask','effoftemperature','side','perc_correct_diff',
+```
+
+
+
+#### Maineffvertices_smoothedindiviudaldata (layers=20) {.tabset}
+##### Plot of all ROI with vertices derived from indiviudal smoothed images (smoothed)
+```{r figure-laminarprofile_maineffvertices_smoothedindividual,fig.width=10,fig.height=6,echo=FALSE}
+
+
+mylist<-list(roi=c('S1','S2','pIns')) #'S1','S2','pIns'
+inputpath="/Users/bala/Data/project-layerpain/groupavg_correctBET/layerdata/smoothedindividual_thr1_percondition/"
+myoutputpath<-"/Users/bala/Documents/layerfMRI/E_stats/images/tomanuscipt/firstdrafts/laminardistribution/smoothedindiviudal/adjustedvisualization"
+for (myroi in mylist$roi) {
+  print(myroi)
+  mylongdata<-loaddata(myroi,pathtolayerdata = inputpath)
+  visdata<-subset(mylongdata, subjid %in% includedsubj_n30$elhid)
+  # cat(sprintf("The number of participants for left side: %d\n", dplyr::n_distinct(visdata[visdata$side=='left','subjid'])))
+  # cat(sprintf("The number of participants for right side: %d\n", dplyr::n_distinct(visdata[visdata$side=='right','subjid'])))
+  perconditionvis(visdata,myroi,myoutputpath)
+  dataonfigure<-visualize_botheffect_perlayer(visdata,myoutputpath) #myoutputpath
+}
+```
+
+##### Stat of all ROI with vertices derived from indiviudal smoothed images (smoothed)
+```{r individual_smoothedmask_stat}
+
+
+mylist<-list(roi=c('S1','S2','pIns'))#,'S2','pIns'))
+thedatawhatweworkwith = "/Users/bala/Data/project-layerpain/groupavg_correctBET/layerdata/smoothedindividual_thr1_percondition/"
+modelestimateoutput<-""
+
+for (theroi in mylist$roi) {
+  modelfitting_2way(theroi,
+                    modeltype = 'continousec', #'factor','continouslin','continousec'
+                    contrasttype = 'maineff', #,'maineff', nociception
+                    mydata = thedatawhatweworkwith,
+                    inclsubj=includedsubj_n30,
+                    myoutputpath = modelestimateoutput)
+  
+}
+```
+
+##### Model comparison of all ROI with vertices derived from indiviudal smoothed images (smoothed)
+```{r individual_smoothedmask_modelcomparison}
+
+mylist<-list(roi=c('S1','S2','pIns'))#,'S2','pIns'))
+thedatawhatweworkwith = "/Users/bala/Data/project-layerpain/groupavg_correctBET/layerdata/smoothedindividual_thr1_percondition/"
+modelestimateoutput<-""
+for (theroi in mylist$roi) {
+
+  modelfitting_comparison(theroi,
+                    mydata = thedatawhatweworkwith,
+                    inclsubj=includedsubj_n30,
+                    myoutputpath = modelestimateoutput)
+
+}
+```
+
+##### Correlation with behavior in all ROI with vertices derived from indiviudal smoothed images (smoothed)
+
+```{r stat_CORRELATION_individualsmoothedmaskallvertices,fig.width=11,fig.height=7}
+inputpath="/Users/bala/Data/project-layerpain/groupavg_correctBET/layerdata/smoothedindividual_thr1_percondition/"
+outputpathhere=""
+behaviorcorrelation(datatomylaminarimaging = inputpath,
+                    modeltyp = 'quadratic', #quadratic
+                    varXnm = 'AUC_diff', #'lineardiff','linear_TD','linear_BU' , 'AUC_diff'
+                    varYnm = 'effofcogntask',
+                    myoutputpath=outputpathhere) #it can be other behavior variable such as 'effofcogntask','effoftemperature','side','perc_correct_diff',
+
+```
+
+
+### tSNR
+
+The temporal SNR laminar dependency for each condition and ROI separately:
+
+```{r tSNR_figures,fig.width=10,fig.height=6}
+
+tsnrfilpath <- '/Users/bala/Documents/layerfMRI/E_stats/images/tomanuscipt/firstdrafts/supplementary/tSNRBOLD_percondition/tSNRdatafornicervisualization'
+
+tsnrdatafilepath<-file.path(tsnrfilpath,dir(tsnrfilpath))
+tsnrdatafilepath
+alltsnr_data<-c()
+  # # layerdatafilepath<-file.path(pathtolayerdata,p[grepl(roi,dir(pathtolayerdata))])
+  # print(paste('the file what we work with:',layerdatafilepath))
+for (myfiles in tsnrdatafilepath) {
+  tsnr_data<-read.csv2(myfiles,sep = ",",dec = ".",header = TRUE)
+  tsnr_data$roi<-sub("_trialtSNR.csv$", "", basename(myfiles))
+  tsnr_data$hemisphere<-factor(tsnr_data$hemisphere)
+  alltsnr_data<-rbind(alltsnr_data,tsnr_data)
+
+}
+
+
+alltsnr_data_long <- alltsnr_data %>%
+  pivot_longer(cols = -c(subjid,hemisphere,layer,roi), names_to = "conditions", values_to = "tSNR")
+
+alltsnr_data_long$conditions<-factor(alltsnr_data_long$conditions,levels = c("pain_low_cogn_high_pain",
+                                                                             "pain_high_cogn_high_pain",
+                                                                             "pain_low_cogn_low_pain",
+                                                                             "pain_high_cogn_low_pain"))
+
+alltsnr_data_long <- mutate(alltsnr_data_long,conditions = fct_recode(conditions,
+                                                                      "HD/HT"="pain_high_cogn_high_pain",
+                                                                      "HD/LT"="pain_high_cogn_low_pain",
+                                                                      "LD/HT"="pain_low_cogn_high_pain",
+                                                                      "LD/LT"="pain_low_cogn_low_pain"))
+alltsnr_data_long$roi <- factor(alltsnr_data_long$roi, levels = c("S1","S2","pIns"))
+alltsnr_data_long <- mutate(alltsnr_data_long,hemisphere = fct_recode(hemisphere,
+                                                                      "left"="1",
+                                                                      "right"="2"))
+alltsnr_data_long$hemisphere <- factor(alltsnr_data_long$hemisphere, levels = c("left","right"))
+
+tsnrdata_forfig_noruninfo <- alltsnr_data_long %>%
+    group_by(hemisphere,layer,roi,conditions) %>%
+    summarise(
+      N = n(),
+      avtsnr = mean(tSNR, na.rm = TRUE),  # Compute mean of adjusted values
+      sd = sd(tSNR, na.rm = TRUE),  # Compute SD of adjusted values
+      sem = (sd / sqrt(N)),
+      .groups = "drop"
+    )
+
+
+ptsnr<-ggplot(tsnrdata_forfig_noruninfo,aes(layer,avtsnr,colour=conditions,group = conditions))+
+  geom_point(position = position_jitterdodge(),alpha = 0.3,size=.6)+
+  geom_line()+
+  geom_errorbar(aes(ymin=avtsnr-sd, ymax=avtsnr+sd),linewidth = 0.2, width=.1,
+                   position=position_dodge(.9))+
+  scale_color_manual(values=c('orangered4',
+                               'orangered1',
+                               'royalblue4',
+                               'skyblue1'),name="Conditions")+
+  scale_y_continuous(
+          breaks = c(100)  # Only show the tick at 0 on the y-axis
+        )+
+  ylim(30,120)+
+      theme_minimal()+
+        theme(axis.text = element_text(size=22),
+              axis.title = element_text(size = 20),
+              axis.text.x = element_blank(),   # Remove x-axis text axis.text.x = element_text(angle = 30, vjust = 0.5, hjust=1),
+
+              strip.text = element_text(size = 26),
+              legend.text = element_text(size = 22),
+              legend.title = element_text(size = 16),
+              legend.position = "bottom",
+            plot.background = element_rect(fill = "white", color = NA),  # Set plot background to white
+              panel.background = element_rect(fill = "white", color = NA))+
+  labs(x="Cortical depth",y="tSNR [a.u.]")+
+  facet_grid(roi~hemisphere)
+print(ptsnr)
+
+
+```
+
+# Additional analysis to answer reviewers points
+
+## Supplementary figure about the selection of fROI - R1/Q3
+```{r newsupplementaryfigure_functions}
+visualize_botheffect_perlayer_onesubject <- function(mylongdata,
+                                          myoutputpath   = "",
+                                          highlight_subj = NULL,   # subject to draw in dark colour
+                                          show_mean      = TRUE,   # also draw group mean + SEM
+                                          indiv_alpha    = 0.25) { # transparency of the light curves
+  myroi <- unique(mylongdata$roi)
+  print(myroi)
+  if (myroi == 'S1') {
+    mybreaks = c(1, 5.2, 6.5, 8, 15.8, 17.1, 20)
+  } else if (myroi == 'S2') {
+    mybreaks = c(1, 5.2, 9, 11.7, 17, 18.8, 20)
+  } else if (myroi == 'pIns') {
+    mybreaks = c(1, 3, 6.9, 8.8, 13.7, 16.8, 20)
+  }
+  mids <- (head(mybreaks, -1) + tail(mybreaks, -1)) / 2
+  layernames <- c("VI", "V", "IV", "III", "II", "I")
+
+  maki <- mylongdata %>%            # was 'visdata' (a global variable) - now uses the input
+    group_by(side) %>%
+    summarise(n_subjects = n_distinct(subjid))
+  print("The number of subject from which we do the figure:")
+  print(maki)
+
+  contrasts_df <- mylongdata %>%
+    mutate(process = as.character(process)) %>%
+    group_by(subjid, side, layeridx) %>%
+    summarise(
+      pain = ((beta[process == 'LD/HT'] + beta[process == 'HD/HT']) - (beta[process == 'HD/LT'] + beta[process == 'LD/LT'])) / 2,
+      cogn = ((beta[process == 'LD/HT'] + beta[process == 'LD/LT']) - (beta[process == 'HD/HT'] + beta[process == 'HD/LT'])) / 2,
+      .groups = "drop")
+
+  derivedstuff <- contrasts_df %>%
+    pivot_longer(
+      cols = -c(subjid, side, layeridx),
+      names_to = "process",
+      values_to = "beta"
+    )
+
+  # ---- within-subject SEM (Morey correction), unchanged ----
+  dataforfig <- derivedstuff %>%
+    group_by(subjid) %>%
+    mutate(subj_mean = mean(beta, na.rm = TRUE)) %>%
+    ungroup() %>%
+    mutate(
+      grand_mean     = mean(beta, na.rm = TRUE),
+      subject_effect = subj_mean - grand_mean,
+      adjusted_beta  = beta - subject_effect
+    ) %>%
+    group_by(process, layeridx, side) %>%
+    summarise(
+      N           = n(),
+      avgorigbeta = mean(beta, na.rm = TRUE),
+      avgbeta     = mean(adjusted_beta, na.rm = TRUE),
+      sd_adj      = sd(adjusted_beta, na.rm = TRUE),
+      M           = n_distinct(subjid),
+      sem_within  = (sd_adj / sqrt(N)) * (M / (M - 1)),
+      sd_within   = (sd_adj) * (M / (M - 1)),
+      .groups = "drop"
+    ) %>%
+    mutate(process = factor(process, levels = c("pain", "cogn"))) %>%
+    mutate(process = recode(process, `pain` = "BU", `cogn` = "TD")) %>%
+    mutate(colkey = as.character(process))
+
+  # ---- subject-level curves ----
+  indivdata <- derivedstuff %>%
+    mutate(process = factor(process, levels = c("pain", "cogn"))) %>%
+    mutate(process = recode(process, `pain` = "BU", `cogn` = "TD"))
+
+  # choose which subject is highlighted (default: first subject ID)
+  if (is.null(highlight_subj)) {
+    highlight_subj <- sort(unique(indivdata$subjid))[1]
+  }
+  if (!highlight_subj %in% indivdata$subjid) {
+    stop("highlight_subj '", highlight_subj, "' not found in the data.")
+  }
+  message("Highlighted subject: ", highlight_subj)
+
+  indiv_light <- indivdata %>%
+    filter(subjid != highlight_subj) %>%
+    mutate(colkey = as.character(process))
+  indiv_dark <- indivdata %>%
+    filter(subjid == highlight_subj) %>%
+    mutate(colkey = paste0(process, "_hl"))
+
+  # light colours for the group / other subjects, dark shades for the highlighted subject
+  mycolours <- c(BU    = "#F8766D", TD    = "#00BFC4",
+                 BU_hl = "#9E1B13", TD_hl = "#00686B")
+
+  print(head(dataforfig))
+
+  p <- ggplot() +
+    # 1) all other subjects: thin, light, transparent
+    geom_line(data = indiv_light,
+              aes(layeridx, beta, group = interaction(subjid, process), colour = colkey),
+              linewidth = 0.5, alpha = indiv_alpha) +
+    # 2) highlighted subject: dark, fully opaque
+    geom_line(data = indiv_dark,
+              aes(layeridx, beta, group = process, colour = colkey),
+              linewidth = 1.2) +
+    geom_point(data = indiv_dark,
+               aes(layeridx, beta, colour = colkey),
+               size = 1.5)
+
+  # 3) optional group mean + within-subject SEM on top
+  if (show_mean) {
+    p <- p +
+      geom_line(data = dataforfig,
+                aes(layeridx, avgbeta, group = process, colour = colkey),
+                linewidth = 2) +
+      geom_point(data = dataforfig,
+                 aes(layeridx, avgbeta, colour = colkey)) +
+      geom_errorbar(data = dataforfig,
+                    aes(x = layeridx, ymin = avgbeta - sem_within, ymax = avgbeta + sem_within,
+                        colour = colkey),
+                    width = 0.2, linewidth = 1,
+                    position = position_dodge(width = 0.1))
+  }
+
+  p <- p +
+    scale_colour_manual(values = mycolours) +
+    theme_minimal() +
+    theme(
+      axis.title = element_blank(),
+      axis.text.x = element_text(size = 12, angle = 30),
+      axis.text.y = element_text(size = 26),
+      strip.text = element_text(size = 26),
+      legend.title = element_blank(),
+      legend.position = "bottom",
+      plot.background = element_rect(fill = "white", color = NA),
+      panel.background = element_rect(fill = "white", color = NA)
+    ) +
+    facet_wrap(. ~ side) +
+    labs(x = "Cortical depth", y = "Contrast estimates") +
+    scale_y_continuous(breaks = c(0, 20)) +
+    expand_limits(y = 0) +
+    scale_x_continuous(
+      breaks = mybreaks,
+      minor_breaks = NULL,
+      labels = c("GM/WM", "", "", "", "", "", "pial")
+    )
+
+  if (myoutputpath != "") {
+    outputflnm = file.path(myoutputpath, paste0(myroi, "_botheffects_perlayer.png"))
+    ggsave(outputflnm, p, width = 14, height = 6, dpi = 300)
+    message("Image saved to: ", outputflnm)
+  } else {
+    print("No save path provided. Image not saved.")
+  }
+
+  print(p)
+  return(derivedstuff)
+}
+```
+
+```{r newsupplementaryfigure}
+mylist<-list(roi=c('pIns')) #,'S2','pIns'
+inputpath="/Users/bala/Data/project-layerpain/groupavg_correctBET/layerdata/percondition/"
+myoutputpath<-"/Users/bala/Documents/layerfMRI/E_stats/images/tomanuscipt/firstdrafts/supplementary/methodfigure"
+# myoutputpath<-""
+
+for (myroi in mylist$roi) {
+  print(myroi)
+  mylongdata<-loaddata(myroi,pathtolayerdata = inputpath)
+  visdata<-subset(mylongdata, subjid %in% includedsubj_n30$elhid)
+  
+  dataonfigure<-visualize_botheffect_perlayer_onesubject(visdata,
+                                                         myoutputpath   = myoutputpath,
+                                                         show_mean      = FALSE,
+                                                         highlight_subj = 7485) #myoutputpath
+  # perconditionvis(mylongdata,myroi,myoutputpath)
+
+}
+```
+
+
+## Effect of motion - R2/Q11
+```{r motionpercondition_fig_stat}
+
+motionfile<-"/Users/bala/Documents/layerfMRI/E_stats/images/taskfmri/motion/FD_statistics/FD_long_format.csv"
+
+mymotion <- read.csv(motionfile) |>
+  mutate(
+    SubjectID = factor(SubjectID),
+    Run       = factor(Run),
+    Condition = recode(
+      Condition,
+      "pain_low_cogn_low_pain"   = "LD/LT",
+      "pain_high_cogn_low_pain"  = "HD/LT",
+      "pain_low_cogn_high_pain"  = "LD/HT",
+      "pain_high_cogn_high_pain" = "HD/HT"
+    ),
+    Condition = factor(Condition, levels = c("LD/LT", "HD/LT", "LD/HT", "HD/HT")) |>
+      fct_relevel("LD/HT", "HD/HT", "LD/LT", "HD/LT")
+  )
+
+
+cond_colors <- c(
+  "LD/LT" = "royalblue4",
+  "HD/LT" = "skyblue1",
+  "LD/HT" = "orangered4",
+  "HD/HT" = "orangered1"
+)
+
+mymotion<-subset(mymotion, SubjectID %in% includedsubj_n30$elhid)
+
+str(mymotion)
+
+fd_subject_condition <- mymotion |>
+  group_by(SubjectID, Condition) |>
+  summarise(
+    MeanFD = mean(MeanFD, na.rm = TRUE),
+    .groups = "drop"
+  )
+
+p<-ggplot(
+  fd_subject_condition,
+  aes(x = Condition, y = MeanFD, group = SubjectID)
+) +
+  geom_line(color = "grey65", alpha = 0.6) +
+  geom_point(aes(color = Condition), alpha = 0.5) +
+  stat_summary(
+    aes(group = 1),
+    fun = mean,
+    geom = "line",
+    linewidth = 1.2,
+    color = "grey20"
+  ) +
+  stat_summary(
+    aes(group = Condition, color = Condition),
+    fun.data = mean_se,
+    geom = "errorbar",
+    width = 0.15,
+    linewidth = 0.8
+  ) +
+  stat_summary(
+    aes(group = Condition, color = Condition),
+    fun = mean,
+    geom = "point",
+    size = 3.5
+  ) +
+  scale_color_manual(values = cond_colors) +
+  labs(
+    x = "Condition",
+    y = "Mean framewise displacement",
+    title = "Mean FD by condition",
+    subtitle = "Grey lines represent subjects; runs are averaged within subjects"
+  ) +
+  theme_classic(base_size = 12) +
+  theme(legend.position = "none")
+
+cat('------------------------------------------------------------------------\n')
+cat('Motion parameter is averaged across runs:\n')
+cat('------------------------------------------------------------------------\n')
+cat('1-way ANOVA:\n')
+
+fd_model <- lmer(
+  MeanFD ~ Condition + (1 | SubjectID),
+  data = fd_subject_condition,
+  REML = FALSE,
+  na.action = na.omit
+)
+
+summary(fd_model)
+anova(fd_model, type = 3)
+
+#set up a 2way ANOVA like analysis:
+fd_subject_condition$painlvl <- factor(
+  ifelse(grepl("HT", fd_subject_condition$Condition), "high",
+  ifelse(grepl("LT",  fd_subject_condition$Condition), "low", NA)),
+  levels = c("low", "high")
+)
+
+fd_subject_condition$cognlvl <- factor(
+  ifelse(grepl("HD", fd_subject_condition$Condition), "hard",
+  ifelse(grepl("LD",  fd_subject_condition$Condition), "easy", NA)),
+  levels = c("easy", "hard")
+)
+
+# Check the mapping
+table(fd_subject_condition$Condition, fd_subject_condition$painlvl)
+table(fd_subject_condition$Condition, fd_subject_condition$cognlvl)
+cat('------------------------------------------------------------------------\n')
+cat('Mixed model (2-way ANOVA):\n')
+
+fd_model <- lmer(
+  MeanFD ~ painlvl * cognlvl + (1 | SubjectID),
+  data = fd_subject_condition,
+  REML = FALSE
+)
+summary(fd_model)
+anova(fd_model, type = 3)
+
+par(mfrow = c(1, 2))
+plot(fd_model)
+qqnorm(residuals(fd_model))
+qqline(residuals(fd_model))
+par(mfrow = c(1, 1))
+cat('------------------------------------------------------------------------\n')
+cat('Mixed model (2-way ANOVA) with logarithmic transformation:\n')
+
+fd_model_log <- lmer(
+  log(MeanFD) ~ painlvl + cognlvl + (1 | SubjectID),
+  data = fd_subject_condition,
+  REML = FALSE
+)
+summary(fd_model_log)
+anova(fd_model_log, type = 3)
+#inlcuding interaction as well
+fd_model_log_int <- lmer(
+  log(MeanFD) ~ painlvl * cognlvl + (1 | SubjectID),
+  data = fd_subject_condition,
+  REML = FALSE
+)
+summary(fd_model_log_int)
+anova(fd_model_log_int, type = 3)
+
+anova(fd_model_log,fd_model_log_int)
+
+par(mfrow = c(1, 2))
+plot(fd_model_log)
+qqnorm(residuals(fd_model_log))
+qqline(residuals(fd_model_log))
+par(mfrow = c(1, 1))
+
+```
+
+## tSNR statistics - R2/Q12
+
+```{r tSNR_laminardependencyNOcondition_stat}
+tsnrfilpath <- '/Users/bala/Documents/layerfMRI/E_stats/images/tomanuscipt/firstdrafts/supplementary/tSNRBOLDlaminardependency/laminardependent_tSNR_NOconditioninfo.csv'
+
+tsnr_data<-read.csv2(tsnrfilpath,sep = ",",dec = ".",header = TRUE)
+
+
+
+tsnr_data$roi <- factor(tsnr_data$roi, levels = c("S1","S2","pIns"))
+# alltsnr_data_long <- mutate(alltsnr_data_long,hemisphere = fct_recode(hemisphere,
+#                                                                       "left"="1",
+#                                                                       "right"="2"))
+tsnr_data$hemisphere <- factor(tsnr_data$hemisphere, levels = c("left","right"))
+
+
+
+alltsnr_data_long_avgrun <- tsnr_data %>%
+  # Average the three runs within each participant
+  group_by(subjid, hemisphere, layer, roi) %>%
+  summarise(
+    subj_avtsnr = mean(tSNR, na.rm = TRUE),
+    .groups = "drop"
+  )
+results_list <- list()
+for (myroi in c('S1','S2','pIns'))
+  {
+    for (myside in c('left','right')) 
+      {
+      moddata<-subset(alltsnr_data_long_avgrun, roi %in% myroi & hemisphere %in% myside)
+
+      moddata['layeridx_scaled'] <- scale(moddata$layer)
+      
+      modell<-lmer(subj_avtsnr~layeridx_scaled+(1|subjid),data=moddata)
+      # print(summary(modell))
+      # print(anova(modell))
+      ezatest<-coef_test(
+          modell,
+          vcov = "CR2",
+          cluster = moddata$subjid,
+          test = "Satterthwaite"
+      )
+      
+      print(ezatest)
+          # Identify the row corresponding to the slope term
+    slope_row <- ezatest[ezatest$Coef == "layeridx_scaled", ]
+
+    # Find the p-value column name dynamically (it can differ, e.g. "p-val (Satt)")
+    pval_col <- grep("p_Satt", names(slope_row), value = TRUE)
+    scaled_range <- diff(range(moddata$layeridx_scaled, na.rm = TRUE))
+    
+    # Total predicted change across the full cortical depth (deep -> superficial)
+    total_change <- slope_row$beta * scaled_range
+    # Save results into a tidy row
+    results_list[[paste(myroi, myside, sep = "_")]] <- data.frame(
+      roi         = myroi,
+      hemisphere  = myside,
+      estimate    = slope_row$beta,
+      se          = slope_row$SE,
+      df          = slope_row$df_Satt,
+      p_value     = slope_row[[pval_col]],
+      scaled_range   = scaled_range,
+      total_change   = total_change)
+      
+      
+      m <- nlme::lme(
+          subj_avtsnr ~ layeridx_scaled,
+          random = ~ 1 | subjid,
+          correlation = nlme::corAR1(form = ~ layer | subjid),
+          data = moddata
+      )
+      # print(summary(m))
+      
+      # library(clubSandwich)
+
+      ezatest<-coef_test(
+          m,
+          vcov = "CR2",
+          cluster = moddata$subjid,
+          test = "Satterthwaite"
+      )
+      # print(ezatest)
+      # joint_CR2 <- Wald_test(
+      #   m,
+      #   constraints = constrain_zero(c(
+      #     "layeridx_scaled")),
+      #   vcov = "CR2",
+      #   cluster = moddata$subjid,
+      #   test = "HTZ"
+      # )
+    }
+  }
+
+results_df <- do.call(rbind, results_list)
+rownames(results_df) <- NULL
+
+# Create a text label for plotting
+results_df <- results_df %>%
+  mutate(label = sprintf("layer effect = %.2f\nΔ = %.1f tSNR units\np = %s", 
+                          estimate, 
+                         total_change,
+                          ifelse(p_value < 0.0001, "<0.0001", sprintf("%.4f", p_value))))
+# label = sprintf("β = %.2f\nΔ = %.1f tSNR units\np = %s", estimate, total_change, p_label)
+print(results_df)
+
+
+```
+
+```{r tSNR_figures_perrunNOcondcalculation,fig.width=10,fig.height=26}
+
+
+tsnrdata_forfig_perrun <- alltsnr_data_long_avgrun %>%
+  # group_by(hemisphere, layer, roi, conditions) %>%
+  group_by(hemisphere, layer, roi) %>%
+  summarise(
+    N = sum(!is.na(subj_avtsnr)),
+    avtsnr = mean(subj_avtsnr, na.rm = TRUE),
+    sd = sd(subj_avtsnr, na.rm = TRUE),
+    sem = sd / sqrt(N),
+    .groups = "drop"
+  )
+
+
+ptsnr<-ggplot(tsnrdata_forfig_perrun,aes(layer,avtsnr))+ #,group=hemisphere,colour=hemisphere
+  geom_point(alpha = 0.3,size=.6)+
+  geom_line()+
+  geom_errorbar(aes(ymin=avtsnr-sem, ymax=avtsnr+sem),linewidth = 0.2, width=.1,
+                   position=position_dodge(.9))+
+  scale_y_continuous(
+          breaks = c(50,90),  # Only show the tick at 0 on the y-axis
+          labels = c("50", "90"),
+          limits = c(45, 90) 
+        )+
+  scale_x_continuous(
+    breaks = c(2, 17),
+    labels = c("deep", "superficial")
+  ) +
+      theme_minimal()+
+        theme(axis.text = element_text(size=22),
+              axis.title = element_text(size = 20),
+             axis.text.x = element_text(size = 18),   # custom x-axis text now shown
+
+              strip.text = element_text(size = 26),
+              legend.text = element_text(size = 22),
+              legend.title = element_text(size = 16),
+              legend.position = "bottom",
+            plot.background = element_rect(fill = "white", color = NA),  # Set plot background to white
+              panel.background = element_rect(fill = "white", color = NA))+
+  labs(x="Cortical depth",y="tSNR [a.u.]")+
+  facet_grid(roi~hemisphere)+
+  geom_text(
+    data = results_df,
+    aes(x = 5, y = 50, label = label),
+    inherit.aes = FALSE,
+    size = 3,
+    hjust = 0.5
+  )
+print(ptsnr)
+
+outputpath <- "/Users/bala/Documents/layerfMRI/E_stats/images/tomanuscipt/firstdrafts/supplementary/tSNRBOLDlaminardependency"
+
+outfile <- file.path(outputpath,
+                     paste0("alltSNR_NOcondition.png"))
+
+ggsave(outfile, ptsnr, width = 8, height = 6, dpi = 300, bg = "white")
+```
+
+
+
+## behavior effect size - R2/Q2
+```{r effsizecal_behav}
+
+# this is the calculation of the behavior effect size
+subj_means <- mydat.behav_30subj %>%
+  group_by(elhid, cogn_load, painlvl,trialtyp) %>%
+  summarise(painrating = mean(painrating, na.rm = TRUE),
+            n_trials   = n(), .groups = "drop") %>%
+  mutate(subjID = factor(elhid))
+# Check: every subject must contribute all 4 cells
+#table(table(subj_means$elhid))   # should show only "4", there are 4 subjects which were exlcluded but the factor elhid is not dropped
+subj_means$elhid <- droplevels(subj_means$elhid)
+table(subj_means$elhid)
+table(table(subj_means$elhid))
+group_means <- subj_means %>%
+  group_by(cogn_load, painlvl,trialtyp) %>%
+  summarise(M  = mean(painrating,na.rm=TRUE),
+            SD = sd(painrating,na.rm=TRUE),
+            N  = n(),
+            SE = SD / sqrt(N), .groups = "drop")
+#print(group_means)
+#this two creates different output, as the average will be wieghted by the number of trials which is slightly differ between subjects(only within 2)
+
+#run an anova on the dataset derived from the original
+rm_anova <- aov_ez(id = "elhid", dv = "painrating", data = subj_means,
+                   within = c("cogn_load", "painlvl"),
+                   anova_table = list(es = c("pes", "ges")))
+rm_anova   # F, p, partial eta^2 (pes), generalized eta^2 (ges)
+
+dist <- subj_means %>%
+  group_by(elhid, cogn_load) %>%
+  summarise(pr = mean(painrating), .groups = "drop") %>%
+  pivot_wider(names_from = cogn_load, values_from = pr) %>%
+  mutate(diff = high - low)
+cat('The effect of cognitive load on the averege temperature:\n')
+t.test(dist$high, dist$low, paired = TRUE)   # t^2 equals F of cogn_load
+
+# run the effect size estimation for the two levels separately and then on the avereaged effect:
+# HIGH temperature
+tmplvl<-'high'
+highpaineffsize<-cohen.d(subj_means[subj_means$painlvl==tmplvl & subj_means$cogn_load=='low','painrating']$painrating,
+        subj_means[subj_means$painlvl==tmplvl & subj_means$cogn_load=='high','painrating']$painrating, paired = TRUE)
+
+cat('The effect of cognitive load on high temperature:\n')
+print(highpaineffsize)
+
+# LOW temperature
+tmplvl<-'low'
+lowpaineffsize<-cohen.d(subj_means[subj_means$painlvl==tmplvl & subj_means$cogn_load=='low','painrating']$painrating,
+        subj_means[subj_means$painlvl==tmplvl & subj_means$cogn_load=='high','painrating']$painrating, paired = TRUE)
+
+cat('The effect of cognitive load on low temperature:\n')
+print(lowpaineffsize)
+
+#on average:
+avgpaineffsize<-cohen.d(dist$low,dist$high,paired = TRUE)
+
+cat('The effect of cognitive load on avg temperature:\n')
+print(avgpaineffsize)
+
+# using the mixed mode for calculating taht :
+
+behavmodel <- lmer(painrating ~ cogn_load * painlvl + (1 | subjID),
+                   data = mydat.behav_30subj)
+
+# SDs to standardize by
+vc       <- as.data.frame(VarCorr(behavmodel))
+sd_resid <- sigma(behavmodel)              # within-subject (trial) SD
+sd_total <- sqrt(sum(vc$vcov))             # random intercept + residual
+
+# Main effect of cogn_load (averaged over painlvl)
+emm <- emmeans(behavmodel, ~ cogn_load)
+eff_size(emm, sigma = sd_total, edf = df.residual(behavmodel))
+
+# Effect of cogn_load separately at each pain level
+emm_by <- emmeans(behavmodel, ~ cogn_load | painlvl)
+eff_size(emm_by, sigma = sd_total, edf = df.residual(behavmodel))
+```
+
+## Definition of fROI by the use of - R3/Q1
+
+The Reviewer asked for different use of the cortical depth for fROI analysis.
+The sampling was done for 50,75(original), and 100 of the columnar data. Here I visualize all of them.
+
+### 50% of column was used
+
+```{r ROIselection_50_figure}
+
+mylist<-list(roi=c('S1','S2','pIns')) #'S1','S2','pIns'
+inputpath="/Users/bala/Data/project-layerpain/groupavg_correctBET/layerdata/top200vert_selection50percofcolumn_percondition/"
+myoutputpath<-"/Users/bala/Documents/layerfMRI/E_stats/images/tomanuscipt/firstdrafts/supplementary/sensitivityanalysis_usedcorticaldepth/50"
+for (myroi in mylist$roi) {
+  print(myroi)
+  mylongdata<-loaddata(myroi,pathtolayerdata = inputpath)
+  visdata<-subset(mylongdata, subjid %in% includedsubj_n30$elhid)
+  # cat(sprintf("The number of participants for left side: %d\n", dplyr::n_distinct(visdata[visdata$side=='left','subjid'])))
+  # cat(sprintf("The number of participants for right side: %d\n", dplyr::n_distinct(visdata[visdata$side=='right','subjid'])))
+  perconditionvis(visdata,myroi,myoutputpath)
+  dataonfigure<-visualize_botheffect_perlayer(visdata,myoutputpath) #myoutputpath
+}
+```
+```{r ROIselection_50_correlation}
+
+inputpath="/Users/bala/Data/project-layerpain/groupavg_correctBET/layerdata/top200vert_selection50percofcolumn_percondition/"
+outputpathhere<-"/Users/bala/Documents/layerfMRI/E_stats/images/tomanuscipt/firstdrafts/supplementary/sensitivityanalysis_usedcorticaldepth/50"
+
+behaviorcorrelation(datatomylaminarimaging = inputpath,
+                    modeltyp = 'quadratic', #quadratic
+                    varXnm = 'AUC_diff', #'lineardiff','linear_TD','linear_BU' , 'AUC_diff'
+                    varYnm = 'effofcogntask', #it can be other behavior variable such as 'effofcogntask','effoftemperature','side','perc_correct_diff',
+                    myoutputpath=outputpathhere) 
+
+```
+
+
+```{r ROIselection_50_stat}
+
+
+mylist<-list(roi=c('S1','S2','pIns'))#,'S2','pIns'))
+thedatawhatweworkwith = "/Users/bala/Data/project-layerpain/groupavg_correctBET/layerdata/top200vert_selection50percofcolumn_percondition/"
+modelestimateoutput<-""
+
+for (theroi in mylist$roi) {
+  modelfitting_2way(theroi,
+                    modeltype = 'continousec', #'factor','continouslin','continousec'
+                    contrasttype = 'maineff', #,'maineff', nociception
+                    mydata = thedatawhatweworkwith,
+                    inclsubj=includedsubj_n30,
+                    myoutputpath = modelestimateoutput)
+  
+}
+```
+
+
+
+### 100% of column was used
+```{r ROIselection_100_figure}
+
+
+mylist<-list(roi=c('S1','S2','pIns')) #'S1','S2','pIns'
+inputpath="/Users/bala/Data/project-layerpain/groupavg_correctBET/layerdata/top200vert_selectionwholecolumn_percondition/"
+myoutputpath<-"/Users/bala/Documents/layerfMRI/E_stats/images/tomanuscipt/firstdrafts/supplementary/sensitivityanalysis_usedcorticaldepth/100"
+for (myroi in mylist$roi) {
+  print(myroi)
+  mylongdata<-loaddata(myroi,pathtolayerdata = inputpath)
+  visdata<-subset(mylongdata, subjid %in% includedsubj_n30$elhid)
+  # cat(sprintf("The number of participants for left side: %d\n", dplyr::n_distinct(visdata[visdata$side=='left','subjid'])))
+  # cat(sprintf("The number of participants for right side: %d\n", dplyr::n_distinct(visdata[visdata$side=='right','subjid'])))
+  perconditionvis(visdata,myroi,myoutputpath)
+  dataonfigure<-visualize_botheffect_perlayer(visdata,myoutputpath) #myoutputpath
+}
+```
+
+
+```{r ROIselection_100_correlation}
+
+inputpath="/Users/bala/Data/project-layerpain/groupavg_correctBET/layerdata/top200vert_selectionwholecolumn_percondition/"
+outputpathhere<-"/Users/bala/Documents/layerfMRI/E_stats/images/tomanuscipt/firstdrafts/supplementary/sensitivityanalysis_usedcorticaldepth/100"
+
+behaviorcorrelation(datatomylaminarimaging = inputpath,
+                    modeltyp = 'quadratic', #quadratic
+                    varXnm = 'AUC_diff', #'lineardiff','linear_TD','linear_BU' , 'AUC_diff'
+                    varYnm = 'effofcogntask', #it can be other behavior variable such as 'effofcogntask','effoftemperature','side','perc_correct_diff',
+                    myoutputpath=outputpathhere) 
+
+```
+```{r ROIselection_100_stat}
+
+
+mylist<-list(roi=c('S1','S2','pIns'))#,'S2','pIns'))
+thedatawhatweworkwith = "/Users/bala/Data/project-layerpain/groupavg_correctBET/layerdata/top200vert_selectionwholecolumn_percondition/"
+modelestimateoutput<-""
+
+for (theroi in mylist$roi) {
+  modelfitting_2way(theroi,
+                    modeltype = 'continouslin', #'factor','continouslin','continousec'
+                    contrasttype = 'maineff', #,'maineff', nociception
+                    mydata = thedatawhatweworkwith,
+                    inclsubj=includedsubj_n30,
+                    myoutputpath = modelestimateoutput)
+  
+}
+```
+
+
+
+## Statistical model adjustement - R3/Q2
+
+The Reviewer raised the issue that the observations (coming from the different sampling points) are not independent. This is totally right and partly handled by the original model by using the compound symmetic correlation structure, however, other correlation structure can be used as well.
+
+One straightforward option would be the use of AR(1) structure, that is the layer which are closer to each other, their noise have higher correlation.
+
+```{r ARcorrelation_modelcomparison}
+# This cell outputs the original model (using random effects) likelihood ratio test (LRT) and also the AR(1) model LRT.
+# The different types of data which derives from the sampling of the data has to be set.
+#
+# The outputs are saved in the corresponding outputpaht and contains a table which proived fROI wise (separated by hemispheres) p-values of the interaction effect for both model. The p values are corrected across fROI(6 in total) by FDR correction.
+
+
+roilist<-list(roi=c('S1','S2','pIns'))#list(roi=c('S2'))#
+mysides<-list(side=c('left','right'))#list(side=c('left','right'))
+
+#original data
+mydata='/Users/bala/Data/project-layerpain/groupavg_correctBET/layerdata/percondition/'
+myoutputpath<-'/Users/bala/Documents/layerfMRI/E_stats/statisticalmodels/modelparamestimates_AR1'
+mycomment <- "origdata"
+
+
+#all positive vertices
+  mydata="/Users/bala/Data/project-layerpain/groupavg_correctBET/layerdata/positivevertices_percondition/"
+  myoutputpath<-'/Users/bala/Documents/layerfMRI/E_stats/statisticalmodels/modelinteractionsignifcomnibus_originalsensitivity_allpos'
+mycomment <- "allposvertices"  
+  
+# smoothed individual data
+mydata="/Users/bala/Data/project-layerpain/groupavg_correctBET/layerdata/smoothedindividual_thr1_percondition/"
+myoutputpath<-'/Users/bala/Documents/layerfMRI/E_stats/statisticalmodels/modelinteractionsignifcomnibus_originalsensitivity_smoothedindivid'
+mycomment <- "smoothedindiv"
+
+# use the deeper part (50%) of the cortical depth
+mydata='/Users/bala/Data/project-layerpain/groupavg_correctBET/layerdata/top200vert_selection50percofcolumn_percondition'
+myoutputpath<-'/Users/bala/Documents/layerfMRI/E_stats/statisticalmodels/modelinteracitonsignificancewithomnibustest'
+mycomment <- "50column"
+
+# using the whole cortical depth
+mydata='/Users/bala/Data/project-layerpain/groupavg_correctBET/layerdata/top200vert_selectionwholecolumn_percondition/'
+myoutputpath<-'/Users/bala/Documents/layerfMRI/E_stats/statisticalmodels/modelinteracitonsignificancewithomnibustest'
+mycomment <- "100column"
+
+anova_results <- list()
+anova_results_orig <- list()
+for (myroi in roilist$roi) {
+  for (myside in mysides$side) {
+    mylongdata<-loaddata(myroi,pathtolayerdata =mydata)
+    moddata <- mylongdata %>%
+      filter(subjid %in% includedsubj_n30$elhid, side %in% myside) %>%
+      mutate(process = as.character(process)) %>%
+      group_by(subjid, side, layer, layeridx) %>%
+      summarise(
+        nociception = ((beta[process == 'LD/HT'] + beta[process == 'HD/HT']) -
+                       (beta[process == 'HD/LT'] + beta[process == 'LD/LT'])) / 2,
+        distraction = ((beta[process == 'LD/HT'] + beta[process == 'LD/LT']) -
+                       (beta[process == 'HD/HT'] + beta[process == 'HD/LT'])) / 2,
+        .groups = "drop"
+      ) %>%
+      pivot_longer(
+        cols = c(nociception, distraction),
+        names_to = "process",
+        values_to = "beta"
+      )   %>% 
+      mutate(process = factor(process, levels = c("nociception", "distraction")))   %>% 
+      mutate(layeridx_scaled = as.numeric(scale(layeridx)))
+    
+    cat("Modelling in ", myroi, " and in the ",myside, "side: \n")
+    cat("---------------------------\n")
+    cat("---------------------------\n")
+    print('original modelestimation')
+    modell<-lmer(beta~process*(layeridx_scaled+I(layeridx_scaled^2))+(1|subjid),data=moddata)
+    print(summary(modell))
+    modell_noint<-lmer(beta~process+(layeridx_scaled+I(layeridx_scaled^2))+(1|subjid),data=moddata)
+    print(summary(modell_noint))
+    
+    cat("---------------------------\n")
+    cat("---------------------------\n")
+    print('AR1 modelestimation')
+    m_full <- nlme::lme(
+        fixed = beta ~ process *
+            (layeridx_scaled + I(layeridx_scaled^2)),
+        random = ~ 1 | subjid,
+        correlation = nlme::corAR1(
+            form = ~ layeridx | subjid/process
+        ),
+        data = moddata,
+        method = "ML"
+    )
+    print(summary(m_full))
+    
+    m_reduced <- nlme::lme(
+        fixed = beta ~ process +
+            layeridx_scaled + I(layeridx_scaled^2),
+        random = ~ 1 | subjid,
+        correlation = nlme::corAR1(
+            form = ~ layeridx | subjid/process
+        ),
+        data = moddata,
+        method = "ML" #this is very important to set, as its default is REML
+    )
+    cat("---------------------------\n")
+    cat("---------------------------\n")
+    print('AR1 model comparison for interaction:')
+    
+    
+    aov_out <- anova(m_reduced, m_full)
+    print(aov_out)
+    curranovares <- data.frame(
+      chi2     = aov_out[["L.Ratio"]][2],
+      df_diff  = aov_out$df[2] - aov_out$df[1],
+      p_value  = aov_out[["p-value"]][2],
+      myroi    = myroi,
+      myside   = myside
+    )
+    
+        aov_out_orig <- anova(modell, modell_noint)
+    print(aov_out_orig)
+    curranovares_orig <- data.frame(
+      chi2     = aov_out_orig[["Chisq"]][2],
+      df_diff  = aov_out_orig$Df[2],
+      p_value  = aov_out_orig[["Pr(>Chisq)"]][2],
+      myroi    = myroi,
+      myside   = myside
+    )
+    
+    # results_row$null_value<- NULL
+    numeric_cols <- sapply(curranovares, is.numeric)
+    origpval<-curranovares$p_value
+    curranovares[numeric_cols] <- lapply(curranovares[numeric_cols], function(x) round(x, 3))
+    curranovares[c('p_value')] <- lapply(curranovares[c('p_value')], function(x) {
+              x <- as.character(x)
+              x[x == "0"] <- "<.001"
+              return(x)
+          })
+    curranovares$pvalorig<-origpval
+    anova_results[[length(anova_results) + 1]] <- curranovares
+    
+    # the original model hings
+    numeric_cols <- sapply(curranovares_orig, is.numeric)
+    origpval_orr<-curranovares_orig$p_value
+    curranovares_orig[numeric_cols] <- lapply(curranovares_orig[numeric_cols], function(x) round(x, 3))
+    curranovares_orig[c('p_value')] <- lapply(curranovares_orig[c('p_value')], function(x) {
+              x <- as.character(x)
+              x[x == "0"] <- "<.001"
+              return(x)
+          })
+    curranovares_orig$pvalorig<-origpval_orr
+    anova_results_orig[[length(anova_results_orig) + 1]] <- curranovares_orig
+    
+    # results_row$myroi <- myroi
+    # results_row$myside <- myside
+    # all_results[[length(all_results) + 1]] <- results_row
+    # 
+    write.csv(
+        curranovares,
+        file.path(myoutputpath, paste0("coef_test_", myroi, "_", myside, ".csv")),
+        row.names = FALSE
+      )
+    
+  }
+}
+
+
+final_table <- do.call(rbind, anova_results)
+final_table$p_fdr<-p.adjust(final_table$pvalorig,method = "BH")
+write.csv(final_table, file.path(myoutputpath,paste0("anova_lrt_results_ar1_", mycomment, ".csv")), row.names = FALSE)
+
+final_table_orig <- do.call(rbind, anova_results_orig)
+final_table_orig$p_fdr<-p.adjust(final_table_orig$pvalorig,method = "BH")
+
+write.csv(final_table_orig, file.path(myoutputpath,paste0("anova_lrt_results_origmodel_", mycomment,".csv")), row.names = FALSE)
+
+
+
+```
+
+Another option would be to use the data to estimate the correlation strucure as implemented in the clubsandwich pacakge.
+
+
+```{r usingclubsandwich}
+
+#
+
+roilist<-list(roi=c('S1','S2','pIns'))
+mysides<-list(side=c('left','right'))
+
+#original data
+mydata='/Users/bala/Data/project-layerpain/groupavg_correctBET/layerdata/percondition/'
+myoutputpath<-'/Users/bala/Documents/layerfMRI/E_stats/statisticalmodels/modelparamestimates_clubsandwic'
+mycomment<-"origdata" 
+
+#allpositive vertices:
+mydata="/Users/bala/Data/project-layerpain/groupavg_correctBET/layerdata/positivevertices_percondition/"
+myoutputpath<-'/Users/bala/Documents/layerfMRI/E_stats/statisticalmodels/modelinteractionsignifcomnibus_originalsensitivity_allpos'
+mycomment<-"allposvertices"
+
+#smoothedmain data
+mydata="/Users/bala/Data/project-layerpain/groupavg_correctBET/layerdata/smoothedindividual_thr1_percondition/"
+myoutputpath<-'/Users/bala/Documents/layerfMRI/E_stats/statisticalmodels/modelinteractionsignifcomnibus_originalsensitivity_smoothedindivid'
+mycomment<-"smoothedindivid"
+
+#the use of the inner part of the cortical depth (50%) for fROI selection
+mydata='/Users/bala/Data/project-layerpain/groupavg_correctBET/layerdata/top200vert_selection50percofcolumn_percondition/' #top200vert_50percofcolumn_percondition/
+myoutputpath<-'/Users/bala/Documents/layerfMRI/E_stats/statisticalmodels/modelinteracitonsignificancewithomnibustest'
+mycomment<-"50column"
+
+# whole cortical depth for fROI selection
+mydata='/Users/bala/Data/project-layerpain/groupavg_correctBET/layerdata/top200vert_selectionwholecolumn_percondition/' #top200vert_50percofcolumn_percondition/
+myoutputpath<-'/Users/bala/Documents/layerfMRI/E_stats/statisticalmodels/modelinteracitonsignificancewithomnibustest'
+mycomment<-"100column"
+
+
+
+
+
+
+all_results <- list()
+all_results_omnibusttest <- list()
+for (myroi in roilist$roi) {
+  for (myside in mysides$side) {
+    mylongdata<-loaddata(myroi,pathtolayerdata =mydata)
+    moddata <- mylongdata %>%
+      filter(subjid %in% includedsubj_n30$elhid, side %in% myside) %>%
+      mutate(process = as.character(process)) %>%
+      group_by(subjid, side, layer, layeridx) %>%
+      summarise(
+        nociception = ((beta[process == 'LD/HT'] + beta[process == 'HD/HT']) -
+                       (beta[process == 'HD/LT'] + beta[process == 'LD/LT'])) / 2,
+        distraction = ((beta[process == 'LD/HT'] + beta[process == 'LD/LT']) -
+                       (beta[process == 'HD/HT'] + beta[process == 'HD/LT'])) / 2,
+        .groups = "drop"
+      ) %>%
+      pivot_longer(
+        cols = c(nociception, distraction),
+        names_to = "process",
+        values_to = "beta"
+      )   %>% 
+      mutate(process = factor(process, levels = c("nociception", "distraction")))   %>% 
+      mutate(layeridx_scaled = as.numeric(scale(layeridx)))
+    
+    cat("Modelling in ", myroi, " and in the ",myside, "side: \n")
+    cat("---------------------------\n")
+    cat("---------------------------\n")
+    print('original modelestimation')
+    modell<-lmer(beta~process*(layeridx_scaled+I(layeridx_scaled^2))+(1|subjid),data=moddata)
+    print(summary(modell))
+    # p.adjust(,method = "BH")
+    print('Correction for clustered data:\n')
+    print('---------')
+    print('CR2')
+    
+    print(robust_mixed(modell, type = "CR2", satt = TRUE))
+    print('---------')
+    
+    correctedpvals<-coef_test(
+          modell,
+          vcov = "CR2",
+          cluster = moddata$subjid,
+          test = "Satterthwaite"
+      )
+    print('---------')
+    print('clubsandwich')
+    print(as.data.frame(correctedpvals))
+    print('---------')
+    names(fixef(modell))
+    V_CR2 <- vcovCR(modell, cluster = moddata$subjid, type = "CR2")
+    
+    # Joint (omnibus) Wald test for ALL interaction terms = 0
+    interaction_terms <- grep(":", names(fixef(modell)), value = TRUE)
+    
+    omnibus_test <- Wald_test(
+      modell,
+      constraints = constrain_zero(interaction_terms),
+      vcov = V_CR2,
+      test = "HTZ"   # Hotelling-Zhang correction, recommended for small # clusters
+    )
+    
+    print(omnibus_test)
+    omnibus_test$fROI<-myroi
+    omnibus_test$Side<-myside
+    all_results_omnibusttest[[length(all_results_omnibusttest) + 1]] <- omnibus_test
+    print(correctedpvals)
+    results_row <- as.data.frame(correctedpvals)
+    results_row$null_value<- NULL
+    numeric_cols <- sapply(results_row, is.numeric)
+    
+    results_row[numeric_cols] <- lapply(results_row[numeric_cols], function(x) round(x, 3))
+    results_row[c('p_Satt')] <- lapply(results_row[c('p_Satt')], function(x) {
+              x <- as.character(x)
+              x[x == "0"] <- "<.001"
+              return(x)
+          })
+    results_row$myroi <- myroi
+    results_row$myside <- myside
+    all_results[[length(all_results) + 1]] <- results_row
+    
+    write.csv(
+        results_row,
+        file.path(myoutputpath, paste0("coef_test_", myroi, "_", myside, ".csv")),
+        row.names = FALSE
+      )
+    
+  }
+}
+
+
+#final_table <- do.call(rbind, all_results)
+#write.csv(final_table, file.path(myoutputpath,"coef_test_all_results.csv"), row.names = FALSE)
+
+final_table_omnibustest <- do.call(rbind, all_results_omnibusttest)
+final_table_omnibustest$p_fdr<-p.adjust(final_table_omnibustest$p_val,method = "BH")
+write.csv(final_table_omnibustest, file.path(myoutputpath,paste0("coef_test_all_results_omnibusttest_clubsandw",mycomment,".csv")), row.names = FALSE)
+
+```
+
+## Additional analysis addressing superficial bias - R3/Q4
+
+Timeseries normalization as indicated in the Lawrence eLife(2019) paper
+
+```{r TSnormalization_figure}
+
+
+mylist<-list(roi=c('S1','S2','pIns')) #'S1','S2','pIns'
+inputpath="/Users/bala/Data/project-layerpain/groupavg_correctBET/layerdata/top200vert_zscored_percondition/"
+myoutputpath<-"/Users/bala/Documents/layerfMRI/E_stats/images/tomanuscipt/firstdrafts/supplementary/sensitivityanalysis_zscoringasinLawrence"
+for (myroi in mylist$roi) {
+  print(myroi)
+  mylongdata<-loaddata(myroi,pathtolayerdata = inputpath)
+  visdata<-subset(mylongdata, subjid %in% includedsubj_n30$elhid)
+  # cat(sprintf("The number of participants for left side: %d\n", dplyr::n_distinct(visdata[visdata$side=='left','subjid'])))
+  # cat(sprintf("The number of participants for right side: %d\n", dplyr::n_distinct(visdata[visdata$side=='right','subjid'])))
+  perconditionvis(visdata,myroi,myoutputpath)
+  dataonfigure<-visualize_botheffect_perlayer(visdata,myoutputpath) #myoutputpath
+}
+```
+```{r timeseriesZscoring_correlation}
+
+
+
+inputpath="/Users/bala/Data/project-layerpain/groupavg_correctBET/layerdata/top200vert_zscored_percondition/"
+outputpathhere<-"/Users/bala/Documents/layerfMRI/E_stats/images/tomanuscipt/firstdrafts/supplementary/sensitivityanalysis_zscoringasinLawrence"
+
+behaviorcorrelation(datatomylaminarimaging = inputpath,
+                    modeltyp = 'quadratic', #quadratic
+                    varXnm = 'AUC_diff', #'lineardiff','linear_TD','linear_BU' , 'AUC_diff'
+                    varYnm = 'effofcogntask', #it can be other behavior variable such as 'effofcogntask','effoftemperature','side','perc_correct_diff',
+                    myoutputpath=outputpathhere) 
+
+```
+
+```{r timeseriesZscoring_stat}
+
+
+mylist<-list(roi=c('S1','S2','pIns'))#,'S2','pIns'))
+thedatawhatweworkwith = "/Users/bala/Data/project-layerpain/groupavg_correctBET/layerdata/top200vert_zscored_percondition/"
+modelestimateoutput<-""
+
+for (theroi in mylist$roi) {
+  modelfitting_2way(theroi,
+                    modeltype = 'continousec', #'factor','continouslin','continousec'
+                    contrasttype = 'maineff', #,'maineff', nociception
+                    mydata = thedatawhatweworkwith,
+                    inclsubj=includedsubj_n30,
+                    myoutputpath = modelestimateoutput)
+  
+}
+```
+
