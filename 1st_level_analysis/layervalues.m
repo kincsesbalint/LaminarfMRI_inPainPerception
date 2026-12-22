@@ -1,4 +1,4 @@
-function [allsubjlayer,allprocsubjid,allsubjcoldistr] = layervalues(region,typeofcon,varargin)
+function [allsubjlayer,allprocsubjid,allsubjcoldistr,allsubjstat,underthreshold] = layervalues(region,typeofcon,varargin)
 % Run the first lvl GLM on each subject data in a specific ROI and save the ß/contrast estimates for each layer.
 %
 % ToDo: Details of the script
@@ -100,18 +100,20 @@ function [allsubjlayer,allprocsubjid,allsubjcoldistr] = layervalues(region,typeo
     allsubjlayer=cell(length(subjid),1);
     allsubjcoldistr=cell(length(subjid),1);
     allsubjstat=cell(length(subjid),1);
+    underthreshold=cell(length(subjid),1);
     for subj=subjid       
         columnartsfile=[pathtosubj num2str(subj{:}) '\functionalmasks\interimdata_rwls_' region 'raw.mat'];
         if exist(columnartsfile,"file")
 
             disp([num2str(subj{:}) ' subject columnar info r'])
             plotidx=plotidx+1;
-            [stat,layerwisestat,columndistribution]=BK_layer_sampling_pain_study_pipeline(subj,aim,region,'raw',visualize,typeofcon,selectedcolumns);
+            [stat,layerwisestat,columndistribution,underthethrehsoldvertexnumber]=BK_layer_sampling_pain_study_pipeline(subj,aim,region,'raw',visualize,typeofcon,selectedcolumns);
             
             allsubjlayer{plotidx}=layerwisestat;
             allsubjcoldistr{plotidx}=columndistribution;
             allsubjstat{plotidx}=stat;
             allprocsubjid(plotidx)=subj{:};
+            underthreshold{plotidx}=underthethrehsoldvertexnumber;
         else
             fprintf('%d subject has missing %s file\n',subj{:},columnartsfile)
         end

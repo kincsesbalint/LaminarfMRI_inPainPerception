@@ -1,4 +1,4 @@
-function [columnwisestat,layerwisestat,columndistribution] = BK_firstlvlanalysis(subid,subpath,fspath,T1path,visualizationtype,region,typeofcon,selectedvoxels)
+function [columnwisestat,layerwisestat,columndistribution,underthethrehsoldvertexnumber] = BK_firstlvlanalysis(subid,subpath,fspath,T1path,visualizationtype,region,typeofcon,selectedvoxels)
 % This funtion is called by the BK_layer_sampling_pain_study_pipeline
 % function. The aim of this function is to do parameter estimation of columnar and layer level
 % information per subject level. The input of this data is saved in the indiviudal files as
@@ -49,7 +49,8 @@ function [columnwisestat,layerwisestat,columndistribution] = BK_firstlvlanalysis
     if ~ischar(subid)
         subid = char(string(subid));
     end
-   
+    underthethrehsoldvertexnumber.subjid={};
+    underthethrehsoldvertexnumber.numberofvert={};
     N_layers = 20;
    %hardcode here the location of the imaging files.
     roipath='C:\Users\lenov\Documents\layerfMRI_DATA\groupavg_correctBET\';
@@ -63,10 +64,27 @@ function [columnwisestat,layerwisestat,columndistribution] = BK_firstlvlanalysis
     %%column)
     %%original
     columnspecificts=interimdata_columns{1};
-    %%modifed to work with the whole columns:
+    %%
+    %this part is about the manual calculation of the columnwise average
+    %value. In the original saved version (interimdata_columns), we calculate the deeper 75% and the whole column (100%) was calculated previously as well.,
+    % Added the deeper 50% as well, to investigate the effect of this analytical choice.   
+%     warning('This call work with different cortical depth information! Check the code if that is what you want to run!')
 %     for ikj=1:2 %side
-%         columnspecificts{ikj,1}=squeeze(mean(interimdata_columns{2}{ikj},2));
+%         wholcolumn=interimdata_columns{2}{ikj};
+%         manuallycalc=squeeze(mean(wholcolumn(:,1:15,:),2));
+%         %just to check if the calculation was correctly set previously:
+%         if isequal(columnspecificts{ikj},manuallycalc)
+%         else
+%             error('Mismatch at participant %s: columnspecificts value does not match manually calculated value.', subid);
+%         end
+%         %%modifed to work with the whole columns:
+% %         columnspecificts{ikj,1}=squeeze(mean(interimdata_columns{2}{ikj},2));
+%         %work with the deeper 50% of the column
+%         columnspecificts{ikj,1}=squeeze(mean(interimdata_columns{2}{ikj}(:,1:10,:),2));
 %     end
+
+    %%
+    underthethrehsoldvertexnumberID=0;
     sz=size(columnspecificts{1,1});
     if sz(2)<1221
         warning('The ts is SHORTER!!! why?')
@@ -76,7 +94,47 @@ function [columnwisestat,layerwisestat,columndistribution] = BK_firstlvlanalysis
     
     layeractivation=interimdata_columns{2};
     columnsize=interimdata_columns{3};
-    %This condition is important, as there are multiple different options
+    %%
+    % This part is about Z-scoring within one layer per run.
+    % 
+%     warning('This call work with Z-scoring of layer deoendent times course! Check the code if that is what you want to run!')
+%     if str2double(subid) <= 7405
+%         subpath = 'E:/pain_layers/main_project/derivatives/pipeline/';
+%     else
+%         subpath = 'D:/main_project/derivatives/pipeline/';
+%     end
+%     statspath = dir([subpath subid '/ses-02/func/layers/rwls_stats_compcor_UNsmoothed_hpf180']);
+% 
+%     subjspm=load([statspath(1).folder '/SPM.mat'],'SPM');
+%     % Run boundaries from nscan
+%     nscan    = subjspm.SPM.nscan;          % [412 409 407]
+%     runEnd   = cumsum(nscan);              % [412 821 1228]
+%     runStart = runEnd - nscan + 1;         % [1 413 822]
+%     
+%     layeractivation_z = layeractivation;   % same structure, to be filled
+%     columnspecificts_z = columnspecificts;
+%     for c = 1:numel(layeractivation)
+%         data  = layeractivation{c};
+%         zdata = zeros(size(data));
+%         
+%         for r = 1:numel(nscan)
+%             t = runStart(r):runEnd(r);           % time indices of this run
+%             zdata(:,:,t) = zscore(data(:,:,t), [], 3);
+%         end
+%         
+%         layeractivation_z{c} = zdata;
+%         columnspecificts_z{c}=squeeze(mean(zdata(:,1:15,:),2)); %columnaractivation_z
+%     end
+%     %overwrite the original values so it can be feed into the pipeline
+%      layeractivation=layeractivation_z;
+%      columnspecificts=columnspecificts_z;
+     
+    % 
+    % 
+    % t
+    %%
+
+    %The condition below (next code line) is important, as there are multiple different options
     %to select vertices from the already defined mask:
     % 1. all - we select all the vertices within one indivudal.
     % 2. smoothed1thr - we select based on indiviudal smoothed conjunction map with a threshold of 1.
@@ -195,6 +253,9 @@ function [columnwisestat,layerwisestat,columndistribution] = BK_firstlvlanalysis
                 warning('The top 200 values contained negative numbers. Only %d positive values are retained in the %d ROI.', length(positiveIndices),ROI);
 %                 disp(['The top 200 values contained negative numbers. Only ' num2str(length(positiveIndices)) ...
 %                     ' positive values are retained in the ' num2str(ROI) ' ROI.']);
+                underthethrehsoldvertexnumberID=underthethrehsoldvertexnumberID+1;
+                underthethrehsoldvertexnumber(underthethrehsoldvertexnumberID).subjid=subid;
+                underthethrehsoldvertexnumber(underthethrehsoldvertexnumberID).numberofvert=length(positiveIndices);
             end
     %%
             %select the top negative values

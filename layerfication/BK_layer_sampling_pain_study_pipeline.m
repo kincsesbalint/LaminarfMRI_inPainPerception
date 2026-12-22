@@ -1,4 +1,4 @@
-function [columnwisestat,layerwisestat,columndistribution]=BK_layer_sampling_pain_study_pipeline(subid,aim,region,samplingtype,visualizationtype,typeofcon,selectedvoxels)
+function [columnwisestat,layerwisestat,columndistribution,underthethrehsoldvertexnumber]=BK_layer_sampling_pain_study_pipeline(subid,aim,region,samplingtype,visualizationtype,typeofcon,selectedvoxels)
 % This is a modified script of VPF's same function. 
 % I removed many part of it. Thos parts which has saved the output in a
 % permanent location (in the external HDs), were removed. Additionally,
@@ -99,7 +99,7 @@ tic
 %             end
 
         elseif strcmp(aim,'glmestimate')
-            [columnwisestat,layerwisestat,columndistribution]=BK_firstlvlanalysis(subid{1},subpath,fspath,T1path,visualizationtype,region,typeofcon,selectedvoxels); %no visualization            
+            [columnwisestat,layerwisestat,columndistribution,underthethrehsoldvertexnumber]=BK_firstlvlanalysis(subid{1},subpath,fspath,T1path,visualizationtype,region,typeofcon,selectedvoxels); %no visualization            
         elseif strcmp(aim,'glmestimate_nocompcor')
             [columnwisestat,layerwisestat,columndistribution]=BK_firstlvlanalysis_nocompcor(subid{1},subpath,fspath,T1path,visualizationtype,region,typeofcon,selectedvoxels); %no visualization            
         else

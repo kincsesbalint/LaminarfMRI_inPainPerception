@@ -18,7 +18,7 @@ function [columnwisestat,layerwisestat,columndistribution] = BK_firstlvlanalysis
 %INPUT:
 % subid [str]                : subject id
 % subpath [str]              : path to the derivatives folder
-% fspath [str]               : path to the freesurfer folder
+fspath [str]               : path to the freesurfer folder
 % T1path [str]               : full path and filename of the T1 image
 % visualize [integer]        : 0-do not create, 1-create image of the
 % selected vertices          
